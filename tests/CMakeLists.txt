@@ -6,6 +6,10 @@ add_executable(renut_physics_tests physics_timing.cpp)
 target_compile_features(renut_physics_tests PRIVATE cxx_std_17)
 target_include_directories(renut_physics_tests PRIVATE ../src)
 
+add_executable(renut_editor_stick_tests editor_stick.cpp)
+target_compile_features(renut_editor_stick_tests PRIVATE cxx_std_17)
+target_include_directories(renut_editor_stick_tests PRIVATE ../src)
+
 add_executable(renut_register_masks_tests register_masks.cpp)
 target_compile_features(renut_register_masks_tests PRIVATE cxx_std_20)
 target_include_directories(renut_register_masks_tests PRIVATE ../src)
@@ -24,6 +28,7 @@ target_include_directories(renut_frame_rate_tests PRIVATE ../src)
 
 if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
+    add_test(NAME editor_stick COMMAND renut_editor_stick_tests)
     add_test(NAME register_masks COMMAND renut_register_masks_tests)
     add_test(NAME physics_timing COMMAND renut_physics_tests)
     add_test(NAME button_pulses COMMAND renut_button_pulses_tests)
