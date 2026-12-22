@@ -537,7 +537,7 @@ accepted but **never runs**; `rex.call` on one runs reNut's version.
 | Area | Addresses |
 |---|---|
 | Camera and view | `0x821CD438` (the player's camera), `rex_meCalculateView` (the view), `0x821E4540` (field of view), `0x822C0448`, `0x821B42B8`, `0x821B4050`, `0x821B4128` (mouse camera input), `0x822C57D8`, `0x822C6138` (yaw and pitch: free camera) |
-| Input | `0x821CB628` (`padStatePush`), `XInputGetState`, `XInputGetKeystroke`, `XInputSetState` |
+| Input | `0x821CB628` (`padStatePush`), `0x821B7120` (the vehicle editor's frame: its left stick), `XInputGetState`, `XInputGetKeystroke`, `XInputSetState` |
 | Challenges | `0x824FF2F0` (teardown), `0x825AA5B0`, `0x825A75C8`, `0x825A6DB0` (results screen, replays) |
 | Worlds and NPCs | `0x82364768` (a scene's markers), `0x8240E860` (door open state), `0x825CB1A0` (door stats panel), `0x82385678` (water), `0x822D7248`, `0x822D6780` (Havok meshes), `0x822237D0` (name lookups), `0x823F05B0` (a scene's character table), `0x823ED588`, `0x823EFCA0` (dialog lines), `0x82227CC0` (a character's body tick), `0x823EA9F0` (Showdown Town's scene for the time of day) |
 | Assets and parts | `0x8222E6F0` (`assetManOpenParams`), `0x82204DF0`, `0x8228F0F0`, `0x8228ECA0`, `0x82241780`, `0x8224AA08`, `0x8254FAC0`, `0x824FAF08`, `0x8260AEE8`, `0x8260EFC8`, `0x824FA3D8` (garage inventory), `0x82363A50` (text lookup), `0x824FA620`, `0x82554288` (crate contents), `0x822B0BC8` (entity models), `rex_assetDbBundleLoadBundle`, `0x8228BAC8` (bundle loads) |
