@@ -51,6 +51,10 @@ GpuMemoryUsage QueryGpuMemory(plume::RenderDevice *device);
 // On Vulkan it lasts only until a pipeline that does not read it is bound.
 bool SetBlendConstant(plume::RenderCommandList *cmd, const float rgba[4]);
 
+// Called on the real command list when replaying a single recorded stream.
+void BindSingleVertexBuffer(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
+                            const plume::RenderInputSlot &slot);
+
 // Sets the stencil reference for the rest of the D3D12 command list, which plume
 // pipelines ignore; Vulkan pipelines have the reference built in.
 void SetStencilReference(plume::RenderCommandList *cmd, uint32_t reference);

@@ -52,7 +52,7 @@ struct FrameSettings final : rex::SettingOwner {
 		"Frame-rate cap (low-overhead limiter that cuts GPU load). "
 		"Off = uncapped, Display = match monitor refresh. With renut_vsync on, the "
 		"display paces the game at its refresh, and only caps below it apply.",
-		rex::Allowed("Off", "30", "60", "120", "144", "Display"));
+		rex::Allowed("Off", "30", "60", "120", "144", "240", "Display"));
 };
 FrameSettings &g_frame = *new FrameSettings();  // never freed, registered by RenutApp::OnConfigure
 

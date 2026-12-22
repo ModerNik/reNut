@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -46,6 +47,8 @@ struct ReplayConstants {
   // comparing); 'replay' identifies the replay (0: unknown, compare all).
   uint64_t *vs_dirty = nullptr, *ps_dirty = nullptr;
   uint64_t replay = 0;
+  size_t sequence = 0;  // counts all ops, including clears, resolves and nested runs
+  bool same_viewport = false;
 };
 
 // A draw from a device state snapshot (kDeviceSnapshotSize bytes laid out as

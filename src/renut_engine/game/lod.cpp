@@ -2,6 +2,7 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -30,26 +31,24 @@ struct LodSettings final : rex::SettingOwner {
 };
 LodSettings &g_lod = *new LodSettings();  // never freed, registered by RenutApp::OnConfigure
 
+// Bind on first use, after settings registration. The render workers never
+// need to lock the settings registry or copy strings for each tile or model.
 double LodDistanceScale() {
-  const std::string setting = g_lod.renut_lod_distance.Get();
-  if (setting == "2x")
-    return 0.5;
-  if (setting == "4x")
-    return 0.25;
-  if (setting == "Max")
-    return 0.0;
-  return 1.0;
+  static std::atomic<double> scale;
+  static const auto watch = g_lod.renut_lod_distance.Bind([](const std::string &value) {
+    scale.store(value == "Max" ? 0.0 : value == "4x" ? 0.25 : value == "2x" ? 0.5 : 1.0,
+                std::memory_order_relaxed);
+  });
+  return scale.load(std::memory_order_relaxed);
 }
 
 float GrassDistanceScale() {
-  const std::string setting = g_lod.renut_grass_distance.Get();
-  if (setting == "2x")
-    return 2.0f;
-  if (setting == "4x")
-    return 4.0f;
-  if (setting == "8x")
-    return 8.0f;
-  return 1.0f;
+  static std::atomic<float> scale;
+  static const auto watch = g_lod.renut_grass_distance.Bind([](const std::string &value) {
+    scale.store(value == "8x" ? 8.0f : value == "4x" ? 4.0f : value == "2x" ? 2.0f : 1.0f,
+                std::memory_order_relaxed);
+  });
+  return scale.load(std::memory_order_relaxed);
 }
 
 // Grass tile: distance band start floats at +0xB0, their count at +0xD0.

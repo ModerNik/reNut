@@ -22,9 +22,13 @@ struct StreamConvertPush
 ConstantBuffer<StreamConvertPush> g_Push : register(b0, space1);
 #endif
 
-RWByteAddressBuffer g_Buffers[3] : register(u0, space0);
-
+// Match kFramesInFlight in video.h. The output follows all export buffers.
+#ifdef RENUT_EXTRA_FRAME
+static const uint kStreamBuffer = 3;
+#else
 static const uint kStreamBuffer = 2;
+#endif
+RWByteAddressBuffer g_Buffers[kStreamBuffer + 1] : register(u0, space0);
 
 uint LoadSource(uint address)
 {

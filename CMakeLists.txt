@@ -94,6 +94,18 @@ endif()
 # No Xenos GPU modules: reNut draws through its own renderer.
 rexglue_setup_target(renut EXCLUDE rexgpu-xenos-null rexgpu-xenos-vulkan rexgpu-xenos-d3d12)
 
+option(RENUT_ZEN4 "Optimize local builds for Zen 4 (requires a compatible CPU)" OFF)
+option(RENUT_EXTRA_FRAME "Allow one extra frame of render queueing and GPU buffering" OFF)
+foreach(target renut renut_recompiled)
+    # The first configure precedes generation of the guest target.
+    if(TARGET ${target} AND RENUT_ZEN4)
+        target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-march=znver4;-ffp-contract=off>")
+    endif()
+endforeach()
+if(RENUT_EXTRA_FRAME)
+    target_compile_definitions(renut PRIVATE RENUT_EXTRA_FRAME)
+endif()
+
 option(RENUT_RELEASE "A release build: versioned by version.txt (else a dev build)" OFF)
 if(RENUT_RELEASE)
     file(STRINGS "${CMAKE_SOURCE_DIR}/version.txt" RENUT_VERSION LIMIT_COUNT 1 REGEX "^[0-9]+(\\.[0-9]+)*")

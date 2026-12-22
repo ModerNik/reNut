@@ -4,6 +4,12 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__F16C__)
+#include <immintrin.h>
+#elif defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
+
 #include "shader_common.h"
 
 namespace renut::gpu {
@@ -189,6 +195,11 @@ u32 LoadGuestWord(const u8 *p) {
 }
 
 float HalfToFloat(u16 h) {
+#if defined(__F16C__)
+  // F16C quiets signaling NaNs. Retain the guest payload for special values.
+  if ((h & 0x7C00) != 0x7C00)
+    return _cvtsh_ss(h);
+#endif
   const u32 sign = u32(h >> 15) << 31;
   const u32 exponent = (h >> 10) & 0x1F;
   const u32 mantissa = h & 0x3FF;
@@ -430,7 +441,7 @@ HostVertexLayout BuildHostVertexLayout(const GuestVertexElement *elements, u32 c
       host.host_size = 16;
       host.components = 4;
     }
-    layout.streams[stream].used = true;
+    layout.used_streams |= 1u << stream;
     layout.streams[stream].elements.push_back(host);
   }
 
@@ -477,6 +488,22 @@ namespace {
 
 template <u32 kEndian>
 void SwapWordsAs(const u8 *src, u8 *dst, size_t words) {
+#if defined(__SSSE3__)
+  if constexpr (kEndian != 0) {
+    // All three guest byte orders are an XOR of each byte's position
+    // inside its dword. Unaligned loads also handle interleaved streams.
+    constexpr int flip = kEndian == 2 ? 3 : kEndian == 3 ? 2 : 1;
+    const __m128i order = _mm_xor_si128(_mm_set1_epi8(flip),
+        _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    while (words >= 4) {
+      const auto lanes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+      _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), _mm_shuffle_epi8(lanes, order));
+      src += 16;
+      dst += 16;
+      words -= 4;
+    }
+  }
+#endif
   for (size_t i = 0; i < words; ++i) {
     u32 value;
     std::memcpy(&value, src + i * 4, 4);

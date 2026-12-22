@@ -20,7 +20,11 @@ namespace renut::gpu {
 
 class CommandRecorder;
 
+#ifdef RENUT_EXTRA_FRAME
+constexpr uint32_t kFramesInFlight = 3;
+#else
 constexpr uint32_t kFramesInFlight = 2;
+#endif
 constexpr uint32_t kTextureDescriptorCount = 8192;
 constexpr uint32_t kSamplerDescriptorCount = 256;
 constexpr uint32_t kInvalidDescriptor = UINT32_MAX;

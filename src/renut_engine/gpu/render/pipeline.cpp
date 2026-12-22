@@ -199,7 +199,7 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
   uint32_t slot_count = 0;
   for (uint32_t stream = 0; stream < kMaxVertexStreams; ++stream) {
     const HostVertexStream &hs = layout.streams[stream];
-    if (hs.used) {
+    if (layout.UsesStream(stream)) {
       slots[slot_count++] = plume::RenderInputSlot(
           stream, hs.host_stride,
           key.per_instance_streams ? plume::RenderInputSlotClassification::PER_INSTANCE_DATA
@@ -288,10 +288,8 @@ std::filesystem::path CapturePath() {
 std::string CaptureLine(const PipelineKey &key, const HostVertexLayout &layout) {
   const auto *vs = static_cast<const ShaderCacheEntry *>(key.vertex_shader);
   const auto *ps = static_cast<const ShaderCacheEntry *>(key.pixel_shader);
-  u32 used = 0;
   std::string strides, elements;
   for (u32 s = 0; s < kMaxVertexStreams; ++s) {
-    used |= layout.streams[s].used ? 1u << s : 0u;
     strides += std::format("{}{}", s ? "," : "", layout.streams[s].host_stride);
   }
   for (const plume::RenderInputElement &e : layout.input_elements) {
@@ -310,7 +308,7 @@ std::string CaptureLine(const PipelineKey &key, const HostVertexLayout &layout) 
       "color_mask={} depth_control={} stencil_ref_mask={} stencil_ref_mask_bf={} mode_control={} "
       "depth_bias={} depth_bias_clamp={:.9g} alpha_to_coverage={} per_instance_streams={} "
       "rectangle_list={} point_sprite={}",
-      vs ? vs->hash : 0, ps ? ps->hash : 0, key.layout_hash, used, strides, elements,
+      vs ? vs->hash : 0, ps ? ps->hash : 0, key.layout_hash, layout.used_streams, strides, elements,
       u32(key.topology), four(key.color_formats), u32(key.depth_format), key.color_count,
       key.samples, four(key.blend_control), key.color_mask, key.depth_control,
       key.stencil_ref_mask, key.stencil_ref_mask_bf, key.mode_control, key.depth_bias,
@@ -363,8 +361,8 @@ std::vector<std::unique_ptr<Job>> BuiltInJobs() {
   for (size_t i = 0; i < layouts; ++i) {
     const BuiltInLayout &in = kBuiltInLayouts[i];
     HostVertexLayout &layout = g_built_in_layouts[i];
+    layout.used_streams = in.used_streams;
     for (u32 s = 0; s < kMaxVertexStreams; ++s) {
-      layout.streams[s].used = (in.used_streams >> s) & 1;
       layout.streams[s].host_stride = in.strides[s];
     }
     for (u32 e = 0; e < in.element_count; ++e) {
