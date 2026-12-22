@@ -541,10 +541,14 @@ accepted but **never runs**; `rex.call` on one runs reNut's version.
 | Challenges | `0x824FF2F0` (teardown), `0x825AA5B0`, `0x825A75C8`, `0x825A6DB0` (results screen, replays) |
 | Worlds and NPCs | `0x82364768` (a scene's markers), `0x8240E860` (door open state), `0x825CB1A0` (door stats panel), `0x82385678` (water), `0x822D7248`, `0x822D6780` (Havok meshes), `0x822237D0` (name lookups), `0x823F05B0` (a scene's character table), `0x823ED588`, `0x823EFCA0` (dialog lines), `0x82227CC0` (a character's body tick), `0x823EA9F0` (Showdown Town's scene for the time of day) |
 | Assets and parts | `0x8222E6F0` (`assetManOpenParams`), `0x82204DF0`, `0x8228F0F0`, `0x8228ECA0`, `0x82241780`, `0x8224AA08`, `0x8254FAC0`, `0x824FAF08`, `0x8260AEE8`, `0x8260EFC8`, `0x824FA3D8` (garage inventory), `0x82363A50` (text lookup), `0x824FA620`, `0x82554288` (crate contents), `0x822B0BC8` (entity models), `rex_assetDbBundleLoadBundle`, `0x8228BAC8` (bundle loads) |
-| Vehicles | `0x82201350`, `0x82200AA0`, `0x82618A18`, `0x8222E850`, `0x8223EBF0` (drivers and seats), `0x82633BA0`, `0x8254CEF0`, `0x8250FD28` (build limits), `0x8233FA80` (steering), `0x82353060` (the physics step) |
+| Vehicles | `0x82201350`, `0x82200AA0`, `0x82618A18`, `0x8222E850`, `0x8223EBF0` (drivers and seats), `0x82633BA0`, `0x8254CEF0`, `0x8250FD28` (build limits), `0x8233FA80` (steering), `0x822562D0`, `0x821D1FC0` (throttle), `0x82353060` (the physics step) |
 | Stereo and sound | `0x82261608`, `0x8261FE38`, `0x8261FEA8`, `0x8261FB60`, `0x82B4D518`, `0x82620128`, `0x8261FA98`, `0x8264EE20` |
 | Menus | `0x82560958`, `0x82560C58`, `0x82560DF8`, `0x8258DA40`, `0x825A0F98`, `0x825613A8`, `0x82561960`, `0x82562CE8`, `0x8258C948`, `0x8258C7C0`, `0x8258B948`, `0x8258D038`, `0x825A0458`, `0x823B33E8`, `0x825D7F28`, `0x8259FDA8` (pause menu and settings pages), `0x823B7B50` (front end scene open) |
 | Other | `0x82283BB0` (main loop pass), `0x82227F18` (`bodyGroundSlope`), `0x8220F350` (thread slots), `0x823333F0`, `0x8225B118`, `0x82333240` (level pools), `0x82BC3F98`, `0x8238D650`, `0x8238D8C8` (LOD), `0x82513DB8` (a world's messages), `0x826A2DA8` (session contexts), `0x825160B0` (photo capture) |
+
+The game's own per-frame constants (smoothing, damping, waits counted in frames) are scaled to the real
+frame time by the `frame_rate_*` and `physics_rate_*` entries in `config/renut_hooks.toml`, so the camera, AI
+drivers, drag and sounds act at any frame rate as they do at the console's 30 fps.
 
 reNut also replaces the startup movie's player functions, the Guide's string check (`XStringVerify`), the Xam
 allocators and the widescreen layout functions. To check an address not listed here, search reNut's source for

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <rexglue_guide/guide.h>
 #include "renut_engine/app/renut_settings.h"
+#include "renut_engine/game/frame_rate.h"
 #include "renut_engine/online/online.h"
 
 
@@ -107,6 +108,65 @@ static constexpr uint32_t kWorldIsTown = 0x58;
 
 static uint32_t GuestLoad32(uint32_t va) {
     return rex::byte_swap(*REX_RUNTIME()->GetMembase().TranslateVirtual<const uint32_t*>(va));
+}
+
+// The game's per-frame constants, scaled to the real frame time (frame_rate.h). Each address
+// in config/renut_hooks.toml has the register with the constant.
+static constexpr uint32_t kFrameDeltaSeconds = 0x82E19924;
+static constexpr uint32_t kStepInfoDelta = 8;
+
+static float GuestLoadFloat(uint32_t va) {
+    const uint32_t bits = GuestLoad32(va);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static double FrameShareNow() {
+    return renut::physics::FrameShare(GuestLoadFloat(kFrameDeltaSeconds));
+}
+
+void frame_rate_gain(PPCRegister& f) {
+    f.f64 = float(renut::physics::FrameGain(f.f64, FrameShareNow()));
+}
+
+void frame_rate_keep(PPCRegister& f) {
+    f.f64 = float(renut::physics::FrameKeep(f.f64, FrameShareNow()));
+}
+
+void frame_rate_step(PPCRegister& f) {
+    f.f64 = float(f.f64 * FrameShareNow());
+}
+
+void frame_rate_count(PPCRegister& r) {
+    r.s64 = renut::physics::FrameCount(r.s32, FrameShareNow());
+}
+
+// The vector forms take a register with the constant in every lane.
+void frame_rate_gain_v(PPCVRegister& v) {
+    const float gain = float(renut::physics::FrameGain(v.f32[0], FrameShareNow()));
+    for (float& lane : v.f32)
+        lane = gain;
+}
+
+void frame_rate_step_v(PPCVRegister& v) {
+    const float step = float(v.f32[0] * FrameShareNow());
+    for (float& lane : v.f32)
+        lane = step;
+}
+
+// For code that runs each physics step, 1/60 s on the console. r: its hkStepInfo.
+void physics_rate_gain_v(PPCVRegister& v, PPCRegister& r) {
+    const double share = renut::physics::FrameShare(GuestLoadFloat(r.u32 + kStepInfoDelta), 1.0 / 60);
+    const float gain = float(renut::physics::FrameGain(v.f32[0], share));
+    for (float& lane : v.f32)
+        lane = gain;
+}
+
+// The game takes at least 0.01 s as the frame time in a few places, too much above 100 fps.
+void frame_rate_no_floor(PPCRegister& clamped, PPCRegister& dt) {
+    if (dt.f64 > 0)
+        clamped.f64 = dt.f64;
 }
 
 static bool IsVehicleInTown(uint32_t body) {

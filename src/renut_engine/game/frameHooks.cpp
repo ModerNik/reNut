@@ -27,6 +27,7 @@
 #include "renut_engine/game/part_api.h"
 #include "renut_engine/game/physics_timing.h"
 #include "renut_engine/game/stereo.h"
+#include "renut_engine/game/throttle_smoothing.h"
 #include "renut_engine/ui/position_overlay.h"
 #include "nuttool/session.h"
 
@@ -223,6 +224,67 @@ REX_HOOK_RAW(sub_82353060)
 static uint32_t renutLoadU32(const uint8_t* base, uint32_t va)
 {
 	return rex::byte_swap(*reinterpret_cast<const uint32_t*>(base + va));
+}
+
+static float renutLoadFloat(const uint8_t* base, uint32_t va)
+{
+	const uint32_t bits = renutLoadU32(base, va);
+	float f;
+	std::memcpy(&f, &bits, sizeof(f));
+	return f;
+}
+
+static void renutStoreFloat(uint8_t* base, uint32_t va, float f)
+{
+	uint32_t bits;
+	std::memcpy(&bits, &f, sizeof(bits));
+	*reinterpret_cast<uint32_t*>(base + va) = rex::byte_swap(bits);
+}
+
+// Both throttle hooks below undo the game's zeroing of a small throttle, which at high
+// frame rates keeps a vehicle from starting (throttle_smoothing.h).
+static constexpr uint32_t kControllerVehicle = 4;
+static constexpr uint32_t kControllerWeight = 8;  // 0: not in use, its throttle is 0
+static constexpr uint32_t kFlightThrottle = 668, kFlightTrigger = 672;
+static constexpr uint32_t kGroundThrottle = 212;
+
+REX_EXTERN(__imp__sub_822562D0);
+REX_EXTERN(__imp__sub_821D1FC0);
+REX_EXTERN(__imp__sub_825DC468);  // float trigger(vehicle, device, 1 accelerate / 0 brake)
+
+// void flightControllerInput(controller, float dt)
+REX_HOOK_RAW(sub_822562D0)
+{
+	const uint32_t controller = ctx.r3.u32;
+	const double dt = ctx.f1.f64;
+	const float before = renutLoadFloat(base, controller + kFlightThrottle);
+	__imp__sub_822562D0(ctx, base);
+	if (renutLoadFloat(base, controller + kFlightThrottle) != 0.0f ||
+		renutLoadFloat(base, controller + kControllerWeight) == 0.0f)
+		return;
+	const float trigger = renutLoadFloat(base, controller + kFlightTrigger);
+	renutStoreFloat(base, controller + kFlightThrottle, float(renut::physics::KeepThrottle(before, trigger, dt)));
+}
+
+// void groundControllerThrottle(controller, device, float dt)
+REX_HOOK_RAW(sub_821D1FC0)
+{
+	const uint32_t controller = ctx.r3.u32, device = ctx.r4.u32;
+	const double dt = ctx.f1.f64;
+	const float before = renutLoadFloat(base, controller + kGroundThrottle);
+	__imp__sub_821D1FC0(ctx, base);
+	if (!device || renutLoadFloat(base, controller + kGroundThrottle) != 0.0f)
+		return;
+	auto trigger = [&](uint32_t which) {
+		ctx.r3.u64 = renutLoadU32(base, controller + kControllerVehicle);
+		ctx.r4.u64 = device;
+		ctx.r5.u64 = which;
+		__imp__sub_825DC468(ctx, base);
+		return ctx.f1.f64;
+	};
+	const double accelerate = trigger(1);
+	const double target = renut::physics::GroundTarget(before, accelerate - trigger(0));
+	renutStoreFloat(base, controller + kGroundThrottle, float(renut::physics::KeepThrottle(before, target, dt)));
 }
 
 // Vehicle steering (calcSteering sub_8233FA80) can leave a centred wheel's angle

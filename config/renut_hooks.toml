@@ -228,3 +228,350 @@ name = "script_player_missing"
 registers = ["r11", "r27"]
 after_instruction = false
 jump_address_on_true = 0x8239B5C4
+
+# The game's per-frame constants, scaled to the real frame time (src/hooks.cpp).
+
+# Drag on loose objects and spin on turning ones: the frame time was at least 0.01 s
+[[midasm_hook]]
+address = 0x82370530
+name = "frame_rate_no_floor"
+registers = ["f1", "f12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823F2680
+name = "frame_rate_no_floor"
+registers = ["f1", "f31"]
+after_instruction = true
+
+# Camera: how fast the target moves (the same 0.01 s), and turning towards its angle
+[[midasm_hook]]
+address = 0x822C49E0
+name = "frame_rate_no_floor"
+registers = ["f0", "f25"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822BE3C8
+name = "frame_rate_gain"
+registers = ["f12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CBF60
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CC1DC
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CAD70
+name = "frame_rate_gain"
+registers = ["f9"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CAF20
+name = "frame_rate_gain"
+registers = ["f10"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CE2B4
+name = "frame_rate_keep"
+registers = ["f30"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822CDA40
+name = "frame_rate_gain"
+registers = ["f30"]
+after_instruction = true
+
+# AI drivers: throttle and steering, and the speed that tells a stuck driver
+[[midasm_hook]]
+address = 0x82439E9C
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = false
+
+[[midasm_hook]]
+address = 0x8247C404
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82492E14
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8248AE94
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+# Characters: how many frames an action waits before it goes on or gives up
+[[midasm_hook]]
+address = 0x82465EFC
+name = "frame_rate_count"
+registers = ["r11"]
+after_instruction = false
+
+[[midasm_hook]]
+address = 0x824668B0
+name = "frame_rate_count"
+registers = ["r10"]
+after_instruction = false
+
+[[midasm_hook]]
+address = 0x82475D18
+name = "frame_rate_count"
+registers = ["r11"]
+after_instruction = false
+
+[[midasm_hook]]
+address = 0x82479748
+name = "frame_rate_count"
+registers = ["r11"]
+after_instruction = false
+
+# Characters: speed from a push, and its fading
+[[midasm_hook]]
+address = 0x82342B60
+name = "frame_rate_gain_v"
+registers = ["v12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822139AC
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+# Drifting force that changes direction, each physics step
+[[midasm_hook]]
+address = 0x82335D50
+name = "physics_rate_gain_v"
+registers = ["v9", "r28"]
+after_instruction = true
+
+# Sound: engine load, speed, skids, movement and the listener's levels
+[[midasm_hook]]
+address = 0x821BE188
+name = "frame_rate_gain"
+registers = ["f27"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82207D60
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822357F0
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822357F8
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822A91C4
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822A91D4
+name = "frame_rate_keep"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8241B914
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82425938
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x825DDC08
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x825DDC1C
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8261A8A8
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8261A8B8
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+# Props and pickups that follow a value
+[[midasm_hook]]
+address = 0x823FD568
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FD56C
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FDA34
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FDA38
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FE158
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FE160
+name = "frame_rate_gain"
+registers = ["f12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FE164
+name = "frame_rate_keep"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x823FE168
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8240B35C
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x825411A8
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82412A68
+name = "frame_rate_step_v"
+registers = ["v9"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82413FFC
+name = "frame_rate_step_v"
+registers = ["v9"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82414D04
+name = "frame_rate_step_v"
+registers = ["v9"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82419C00
+name = "frame_rate_step_v"
+registers = ["v9"]
+after_instruction = true
+
+# Effects, HUD and menus: thruster effects, shadows, exposure, scrolling, the photo flash
+[[midasm_hook]]
+address = 0x82613310
+name = "frame_rate_count"
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82613424
+name = "frame_rate_count"
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8226898C
+name = "frame_rate_gain"
+registers = ["f13"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822EBBDC
+name = "frame_rate_gain"
+registers = ["f12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x8243F89C
+name = "frame_rate_gain_v"
+registers = ["v12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82308ED0
+name = "frame_rate_gain_v"
+registers = ["v12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x821EF68C
+name = "frame_rate_keep"
+registers = ["f12"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x825B3608
+name = "frame_rate_gain"
+registers = ["f0"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x82269F40
+name = "frame_rate_step"
+registers = ["f0"]
+after_instruction = true
