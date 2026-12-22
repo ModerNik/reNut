@@ -5,6 +5,8 @@
 #include <rex/types.h>
 #include <rex/utility.h>
 
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -12,28 +14,41 @@
 
 REX_EXTERN(__imp__sub_822C57D8);  // the gameplay camera's yaw
 REX_EXTERN(__imp__sub_822C6138);  // the gameplay camera's pitch
+REX_EXTERN(__imp__sub_8223DD20);  // advance a smoothed value
 
 namespace {
 
 struct FreeCameraSettings final : rex::SettingOwner {
   FreeCameraSettings() : rex::SettingOwner(renut::settings::kScope) { renut::settings::Add(*this); }
   REX_SETTING(bool, renut_free_camera, false,
-              "The camera never centers itself behind Banjo or a vehicle: it turns only when you "
-              "turn it. Walls and cutscenes still move it.");
+              "Look up, down and around without the camera centering itself behind Banjo or a "
+              "vehicle. Walls and cutscenes still move it.");
 };
 FreeCameraSettings &g_free = *new FreeCameraSettings();  // never freed, registered by RenutApp::OnConfigure
 
 // Guest data: the camera's pointer table (argument 1 of both hooks).
 constexpr uint32_t kTableParams = 32;  // the camera mode's parameters
 constexpr uint32_t kTableState = 64;   // its running state
+// The pitch smoother lives in each camera, including in split screen.
+constexpr uint32_t kTableSmoothers = 48;
+constexpr uint32_t kTableResetFlags = 60;
+constexpr uint32_t kResetPitch = 12;
+constexpr uint32_t kPitchSmoother = 240;
+constexpr uint32_t kLowerLimit = 28;
+constexpr uint32_t kUpperLimit = 32;
+constexpr float kPitchLimit = 1.55f;  // radians, just short of the poles
+constexpr float kPitchSpeed = 2.0f;   // radians per second at full stick
+
+struct PitchUpdate {
+  uint32_t smoother;
+  float target;
+};
+thread_local PitchUpdate t_pitch{};
+
 // Parameters.
-constexpr uint32_t kFreeLookPitch = 12;     // u8 at + 14: free look pulls the pitch back
-constexpr uint32_t kFreeLookPitchMask = 0x0000FF00;
 constexpr uint32_t kAlignYawRate = 60;      // f32: turning to the player's facing
 constexpr uint32_t kLookAheadRate = 64;     // f32: looking where the player moves
 constexpr uint32_t kFollowYawLimit = 76;    // f32: turning behind the player's movement, at most
-constexpr uint32_t kPitchRate = 160;        // f32: going back to the mode's own pitch
-constexpr uint32_t kStickPitch = 176;       // u32: the stick changes the pitch
 // State.
 constexpr uint32_t kRecenterTime = 76;      // f32: what is left of the turn some modes start with
 
@@ -81,13 +96,31 @@ REX_HOOK_RAW(sub_822C57D8) {
 
 // void sub_822C6138(table, double stick, double dt)
 REX_HOOK_RAW(sub_822C6138) {
-  const uint32_t params = Load32(base, ctx.r3.u32 + kTableParams);
-  // A mode without stick pitch keeps its own, or nothing could move it.
-  if (!g_free.renut_free_camera.Get() || !Load32(base, params + kStickPitch)) {
+  // Let the game seed both the current angle and target on a camera reset.
+  if (!g_free.renut_free_camera.Get() || Load32(base, Load32(base, ctx.r3.u32 + kTableResetFlags) + kResetPitch)) {
     __imp__sub_822C6138(ctx, base);
     return;
   }
-  const Cleared free_look(base, params + kFreeLookPitch, kFreeLookPitchMask);
-  const Cleared rate(base, params + kPitchRate);
+
+  // The game rebuilds the target from the mode's pitch plus a stick offset
+  // every frame. Integrate input into the previous target before it is lost.
+  const uint32_t smoother = Load32(base, ctx.r3.u32 + kTableSmoothers) + kPitchSmoother;
+  const float previous = std::bit_cast<float>(Load32(base, smoother));
+  const float delta = static_cast<float>(ctx.f1.f64 * ctx.f2.f64 * kPitchSpeed);
+  const PitchUpdate saved = t_pitch;
+  t_pitch = {smoother, std::clamp(previous + delta, -kPitchLimit, kPitchLimit)};
   __imp__sub_822C6138(ctx, base);
+  t_pitch = saved;
+}
+
+// sub_822C6138 sets the mode limits immediately before advancing the smoother.
+// Override only this camera's pitch, leaving smoothing and view updates intact.
+REX_HOOK_RAW(sub_8223DD20) {
+  const uint32_t smoother = ctx.r3.u32;
+  if (t_pitch.smoother && smoother == t_pitch.smoother) {
+    Store32(base, smoother, std::bit_cast<uint32_t>(t_pitch.target));
+    Store32(base, smoother + kLowerLimit, std::bit_cast<uint32_t>(-kPitchLimit));
+    Store32(base, smoother + kUpperLimit, std::bit_cast<uint32_t>(kPitchLimit));
+  }
+  __imp__sub_8223DD20(ctx, base);
 }
