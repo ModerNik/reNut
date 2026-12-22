@@ -486,7 +486,7 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
     s.submitted[cur] = true;
   }
 
-  // Record into the other slot next; the GPU keeps working on this one.
+  // Record into the next slot; the GPU keeps working on this one.
   s.frame = (cur + 1) % kFramesInFlight;
   WaitSlotLocked(s, s.frame);
   CompleteMemExportsLocked(s.frame);
@@ -518,13 +518,15 @@ bool Video::CreateHostDevice() {
   s.queue = s.device->createCommandQueue(plume::RenderCommandListType::DIRECT);
   if (!s.queue)
     return false;
+  static constexpr const char *kUploadNames[] = {"upload ring 0", "upload ring 1", "upload ring 2"};
+  static_assert(kFramesInFlight <= std::size(kUploadNames));
   for (uint32_t i = 0; i < kFramesInFlight; ++i) {
     s.command_lists[i] = s.queue->createCommandList();
     s.fences[i] = s.device->createCommandFence();
     s.acquire_semaphores[i] = s.device->createCommandSemaphore();
     if (!s.command_lists[i] || !s.fences[i] || !s.acquire_semaphores[i])
       return false;
-    if (!s.uploads[i].Init(s.device.get(), i == 0 ? "upload ring 0" : "upload ring 1"))
+    if (!s.uploads[i].Init(s.device.get(), kUploadNames[i]))
       return false;
     if (s.device->getCapabilities().queryPools)
       s.timestamps[i] = s.device->createQueryPool(2 * VideoState::kTimedLists);

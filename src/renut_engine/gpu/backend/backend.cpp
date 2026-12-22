@@ -364,6 +364,20 @@ bool SetBlendConstant(plume::RenderCommandList *cmd, const float rgba[4]) {
   return true;
 }
 
+void BindSingleVertexBuffer(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
+                            const plume::RenderInputSlot &slot) {
+#if defined(_WIN32)
+  if (!IsVulkan()) {
+    const auto *buffer = static_cast<const plume::D3D12Buffer *>(view.buffer.ref);
+    const D3D12_VERTEX_BUFFER_VIEW vb{
+        buffer ? buffer->d3d->GetGPUVirtualAddress() + view.buffer.offset : 0, view.size, slot.stride};
+    static_cast<plume::D3D12CommandList *>(cmd)->d3d->IASetVertexBuffers(slot.index, 1, &vb);
+    return;
+  }
+#endif
+  cmd->setVertexBuffers(slot.index, &view, 1, &slot);
+}
+
 void SetStencilReference(plume::RenderCommandList *cmd, uint32_t reference) {
   if (CommandRecorder *recorder = CommandRecorder::From(cmd)) {
     recorder->RecordStencilReference(reference);

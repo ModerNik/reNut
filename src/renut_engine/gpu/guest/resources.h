@@ -36,6 +36,11 @@ struct ShaderRecord {
   uint64_t hash = 0;
   const ShaderCacheEntry *entry = nullptr;  // nullptr: not in the cache (captured)
 
+  // Derived once when the shader is built. Group 0 is bit 63, as in m_Pending.
+  uint64_t float_groups = 0;
+  bool has_exports = false;
+  bool has_bound_fetches = false;
+
   // Vertex shaders: a copy of the declaration and strides D3DVertexShader_Bind
   // bound, used by draws with no declaration set or a zero stream stride.
   std::unique_ptr<VertexDeclarationRecord> bound_declaration;

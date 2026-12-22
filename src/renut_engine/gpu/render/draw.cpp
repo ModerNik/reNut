@@ -30,6 +30,7 @@
 #include "renut_engine/gpu/guest/guest_records.h"
 #include "renut_engine/gpu/render/pipeline.h"
 #include "renut_engine/gpu/guest/resources.h"
+#include "renut_engine/gpu/render/register_masks.h"
 #include "renut_engine/gpu/render/shader_library.h"
 #include "renut_engine/gpu/render/shape_weights.h"
 #include "renut_engine/gpu/render/world_materials.h"
@@ -170,7 +171,9 @@ struct Bound {
   const plume::RenderFramebuffer *framebuffer = nullptr;
   const plume::RenderPipeline *pipeline = nullptr;
   bool layout = false;
-  UploadAllocation zero_stream;
+  UploadAllocation zero_stream, empty_fetch;
+  UploadAllocation shared_upload;
+  SharedConstants shared_bytes;
   ConstantUpload vs_constants, ps_constants;
   bool blend_constant_set = false;
   float blend_constant[4] = {};
@@ -331,17 +334,12 @@ struct PendingStreamFill {
   plume::RenderBufferReference host_ref;  // 'host' on the GPU
   StreamKey key{};   // cacheable: the g_stream_cache entry
   bool cacheable = false;
-};
-struct PendingCopy {
-  const u8 *src = nullptr;
-  u8 *dst = nullptr;
-  u32 size = 0;
+  uint64_t hash = 0;
 };
 // The first g_stream_fill_count entries are queued; the rest are kept from
 // earlier flushes, for their memory.
 std::vector<PendingStreamFill> g_stream_fills;
 size_t g_stream_fill_count = 0;
-std::vector<PendingCopy> g_copy_fills;
 
 // Fetch data copies queued since the last flush, by guest bytes, so draws
 // reading the same bytes share one; the generation bumps at each flush.
@@ -701,6 +699,9 @@ ContentVerifier<FetchKey, HashFetch> g_fetch_verifier;
 struct FetchTrack {
   FetchKey key;
   plume::RenderBufferReference source;
+  u8 *dst;
+  CachedFetch *candidate = nullptr;
+  uint64_t hash = 0;
 };
 std::vector<FetchTrack> g_fetch_tracks;
 struct FetchPoolFill : PoolFill {
@@ -721,12 +722,10 @@ void DropCachedFetch(CachedFetch &c) {
 // have held, and give one that has held long enough its persistent copy.
 void TrackFetchCopies() {
   for (const FetchTrack &t : g_fetch_tracks) {
-    CachedFetch &c = g_fetch_memo.Get(g_fetch_cache, t.key, true)->second;
-    c.last_used = g_stream_cache_frame;
-    if (c.dynamic || c.copy || c.pending || c.checked_frame == g_stream_cache_frame)
+    if (!t.candidate)
       continue;
-    c.checked_frame = g_stream_cache_frame;
-    const uint64_t hash = HashFetch(t.key);
+    CachedFetch &c = *t.candidate;
+    const uint64_t hash = t.hash;
     if (hash == c.hash) {
       ++c.stable;
       c.changes = 0;
@@ -770,7 +769,7 @@ void TrackConvertedStream(const PendingStreamFill &f) {
   CachedStream &c = it->second;
   if (c.dynamic || c.copy || c.pending)
     return;
-  const uint64_t hash = HashGuestStream(f.key);
+  const uint64_t hash = f.hash;
   c.stable = hash == c.hash ? c.stable + 1 : 0;
   c.hash = hash;
   const u32 bytes = f.count * f.stream.host_stride;
@@ -1061,27 +1060,14 @@ FloatConstants DrawFloatConstants(const u8 *state, const ReplayConstants *replay
 // marks dirty (bit 63 - group).
 constexpr u32 kConstantGroupBytes = 4 * 16;
 
-// The groups holding a register the shader reads.
-uint64_t UsedGroups(const u32 used[8]) {
-  uint64_t groups = 0;
-  for (u32 word = 0; word < 8; ++word) {
-    for (u32 bits = used[word]; bits;) {
-      const u32 k = u32(std::countr_zero(bits)) / 4;
-      groups |= uint64_t(1) << (63 - (word * 8 + k));
-      bits &= ~(0xFu << (k * 4));
-    }
-  }
-  return groups;
-}
-
 // The registers of a group the shader reads, bit i = the group's register i.
 u32 GroupRegisters(const u32 used[8], u32 group) {
   return (used[group / 8] >> (group % 8 * 4)) & 0xFu;
 }
 
-// The registers a shader reads as a little-endian upload of all 256, reusing
+// The registers a shader reads as a little-endian upload through the last group, reusing
 // the last upload when it holds them with the same bytes.
-UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32 used[8],
+UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32 used[8], uint64_t groups,
                                       ConstantUpload &last) {
   bool reuse = bool(last.alloc);
   for (u32 word = 0; reuse && word < 8; ++word)
@@ -1090,7 +1076,6 @@ UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32
   // differ (the running device is the same throughout a replay).
   const bool tracked = constants.replay && last.replay == constants.replay;
   const uint64_t dirty = tracked ? *constants.dirty : ~uint64_t(0);
-  const uint64_t groups = UsedGroups(used);
   // Only the registers the shader reads count: the rest of a group may be
   // another shader's, and differ.
   for (uint64_t check = reuse ? groups & dirty : 0; reuse && check; check &= check - 1) {
@@ -1098,6 +1083,10 @@ UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32
     const u32 registers = GroupRegisters(used, group);
     const u8 *cached = last.bytes + group * kConstantGroupBytes;
     const u8 *guest = constants.Register(group * 4);
+    if (registers == 0xF) {
+      reuse = std::memcmp(cached, guest, kConstantGroupBytes) == 0;
+      continue;
+    }
     uint64_t diff = 0;
     for (u32 i = 0; i < 4; ++i) {
       if (!((registers >> i) & 1))
@@ -1120,7 +1109,7 @@ UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32
     return last.alloc;
   }
 
-  UploadAllocation alloc = Video::UploadsLocked().Allocate(256 * 16, 256);
+  UploadAllocation alloc = Video::UploadsLocked().Allocate(FloatUploadBytes(groups), 256);
   if (!alloc)
     return alloc;
   auto *out = static_cast<u8 *>(alloc.cpu);
@@ -1135,17 +1124,8 @@ UploadAllocation UploadFloatConstants(const FloatConstants &constants, const u32
       lane = std::byteswap(lane);
     std::memcpy(out + group * kConstantGroupBytes, lanes, kConstantGroupBytes);
   }
-  // Every register of those groups is in the upload, with the bytes it has
-  // now.
-  for (u32 word = 0; word < 8; ++word) {
-    const u32 word_groups = u32(groups >> (56 - word * 8)) & 0xFFu;  // group word * 8 at bit 7
-    u32 valid = 0;
-    for (u32 k = 0; k < 8; ++k) {
-      if ((word_groups >> (7 - k)) & 1)
-        valid |= 0xFu << (k * 4);
-    }
-    last.valid[word] = valid;
-  }
+  for (u32 word = 0; word < 8; ++word)
+    last.valid[word] = UploadedRegisters(used[word]);
   last.alloc = alloc;
   last.replay = constants.replay;
   if (constants.replay)
@@ -1460,17 +1440,21 @@ void MatchSunCascades(const d3d::Device &dev, const FloatConstants &ps_constants
   }
 }
 
-void FillTextures(const GuestDevice &device, u32 fetch_mask, SharedConstants &sc) {
+constexpr SharedConstants DefaultConstants() {
+  SharedConstants sc{};
   for (u32 r = 0; r < 32; ++r) {
     sc.texture_indices[0][r] = kNullTextureSlot;
     sc.texture_indices[1][r] = kNullTexture3DSlot;
     sc.texture_indices[2][r] = kNullTextureCubeSlot;
     sc.sampler_indices[r] = kLinearClampSamplerSlot;
   }
+  return sc;
+}
+
+void FillTextures(const GuestDevice &device, u32 fetch_mask, SharedConstants &sc) {
   const d3d::Device &dev = device.dev();
-  for (u32 r = 0; r < d3d::kTextureFetchSlots; ++r) {
-    if (!(fetch_mask & (1u << r)))
-      continue;
+  for (u32 bits = fetch_mask & ((1u << d3d::kTextureFetchSlots) - 1); bits; bits &= bits - 1) {
+    const u32 r = std::countr_zero(bits);
     const TextureFetch fetch = DeviceTextureFetch(dev, r);
     const TextureBinding binding =
         BindTextureLocked(device.U32(d3d::kDeviceOffsetTextures + r * 4), fetch);
@@ -1869,10 +1853,9 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
                  const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
                  const Geometry &g, const GpuStreams &gpu_streams) {
   plume::RenderCommandList *cmd = State().command_list;
-  for (u32 stream = 0; stream < kMaxVertexStreams; ++stream) {
+  for (u32 bits = layout.used_streams; bits; bits &= bits - 1) {
+    const u32 stream = std::countr_zero(bits);
     const HostVertexStream &hs = layout.streams[stream];
-    if (!hs.used)
-      continue;
     if (gpu_streams.bytes[stream]) {
       const plume::RenderVertexBufferView view(gpu_streams.ref[stream], gpu_streams.bytes[stream]);
       const plume::RenderInputSlot slot(
@@ -1975,7 +1958,7 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
 u32 DescribeBoundFetches(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                          const VertexDeclarationRecord &declaration, const u32 *shader_strides,
                          SharedConstants &sc) {
-  if (!vs.entry)
+  if (!vs.has_bound_fetches)
     return 0;
   u32 mask = 0;
   const ShaderVertexInput *inputs = ShaderVertexInputs(*vs.entry);
@@ -2011,6 +1994,15 @@ bool EnsureBuffer(std::unique_ptr<plume::RenderBuffer> &buffer, uint64_t &capaci
 // assembles them on the GPU from export windows); call before binding targets.
 UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall &call, u32 mask,
                                        SharedConstants &sc) {
+  if (!mask) {
+    // D3D12 still requires a valid root SRV. Its lifetime is the command list.
+    if (!g_bound.empty_fetch) {
+      constexpr u32 zeros[4] = {};
+      g_bound.empty_fetch = Video::UploadsLocked().Upload(zeros, sizeof(zeros), 256);
+    }
+    sc.vertex_fetch_data = g_bound.empty_fetch.gpu_address;
+    return g_bound.empty_fetch;
+  }
   struct Copy {
     u32 index;
     const u8 *src;
@@ -2025,10 +2017,8 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
   u32 total = 16;
   bool any_exported = false;
   const u32 up_fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(0);
-  for (u32 bit = 0; bit < 32; ++bit) {
-    if (!(mask & (1u << bit)))
-      continue;
-    const u32 index = 64 + bit;
+  for (u32 bits = mask; bits; bits &= bits - 1) {
+    const u32 index = 64 + std::countr_zero(bits);
     Copy c{index, nullptr, 0, 0, false, 0, 0};
     if (index == up_fetch_index && call.up_vertices) {
       c.src = call.up_vertices;
@@ -2114,14 +2104,12 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
             known.size == c.size && known.buffer == alloc.ref.ref) {
           at = known.offset;
         } else {
-          g_copy_fills.push_back({c.src, dst, c.size});
-          g_fetch_tracks.push_back({FetchKey{c.src, c.size}, plume::RenderBufferReference(alloc.ref.ref, at)});
+          g_fetch_tracks.push_back({FetchKey{c.src, c.size}, plume::RenderBufferReference(alloc.ref.ref, at), dst});
           known = {c.src, c.size, g_fetch_copy_generation, alloc.ref.ref, at};
         }
       } else {
-        g_copy_fills.push_back({c.src, dst, c.size});
         g_fetch_tracks.push_back({FetchKey{c.src, c.size},
-                                  plume::RenderBufferReference(alloc.ref.ref, alloc.ref.offset + offset)});
+                                  plume::RenderBufferReference(alloc.ref.ref, alloc.ref.offset + offset), dst});
       }
     }
     sc.vertex_fetch_slots[c.index] = at | c.endian;
@@ -2474,7 +2462,7 @@ bool FindExportedStream(const GuestDevice &device, const DrawCall &call, const S
   if (!s.stream_convert_pipeline || stream >= kMaxVertexStreams || (stream == 0 && call.up_vertices))
     return false;
   const HostVertexStream &hs = declaration.layout.streams[stream];
-  if (!hs.used)
+  if (!declaration.layout.UsesStream(stream))
     return false;
   const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream);
   const u32 base = device.VertexFetchWord(fetch_index, 0) & ~3u;
@@ -2573,7 +2561,7 @@ ExportRead DrawNeedsExportFlush(const GuestDevice &device, const DrawCall &call,
       u32 slot;
       uint64_t offset;
       const bool on_gpu =
-          declaration.layout.streams[stream].used
+          declaration.layout.UsesStream(stream)
               ? FindExportedStream(device, call, vs, shader_strides, declaration, stream, exported)
               : FetchFromExportWindow(device, call, fetch_index, slot, offset);
       if (!on_gpu)
@@ -2891,9 +2879,8 @@ bool ConvertExportedStreamsLocked(VideoState &s, const GuestDevice &device, cons
     return true;
   // First a cheap pass for the streams whose memory a pending export writes.
   u32 pending = 0;
-  for (u32 stream = 0; stream < kMaxVertexStreams; ++stream) {
-    if (!declaration.layout.streams[stream].used)
-      continue;
+  for (u32 bits = declaration.layout.used_streams; bits; bits &= bits - 1) {
+    const u32 stream = std::countr_zero(bits);
     const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream);
     const u32 base = device.VertexFetchWord(fetch_index, 0) & ~3u;
     const u32 size = device.VertexFetchWord(fetch_index, 1) & 0x3FFFFFCu;
@@ -3212,14 +3199,28 @@ void FlushVertexFillsLocked() {
   // Each fill and copy reads its own guest bytes into its own upload memory:
   // they go on the helper threads too (parallel.h).
   const size_t fills = g_stream_fill_count;
-  parallel::For(fills + g_copy_fills.size(), 4, [fills](size_t begin, size_t end) {
+  // Decide which fetches need a stability check on the render thread. The
+  // workers hash beside the copy, before its guest bytes can be recycled.
+  for (auto &t : g_fetch_tracks) {
+    CachedFetch &c = g_fetch_memo.Get(g_fetch_cache, t.key, true)->second;
+    c.last_used = g_stream_cache_frame;
+    if (!c.dynamic && !c.copy && !c.pending && c.checked_frame != g_stream_cache_frame) {
+      c.checked_frame = g_stream_cache_frame;
+      t.candidate = &c;  // map nodes survive insertion, erased only at frame boundaries
+    }
+  }
+  parallel::For(fills + g_fetch_tracks.size(), 4, [fills](size_t begin, size_t end) {
     for (size_t i = begin; i < end; ++i) {
       if (i < fills) {
-        const PendingStreamFill &f = g_stream_fills[i];
+        PendingStreamFill &f = g_stream_fills[i];
+        if (f.cacheable)
+          f.hash = HashGuestStream(f.key);
         ConvertVertices(f.stream, f.guest, f.stride, f.count, f.endian, f.host);
       } else {
-        const PendingCopy &c = g_copy_fills[i - fills];
-        std::memcpy(c.dst, c.src, c.size);
+        FetchTrack &track = g_fetch_tracks[i - fills];
+        if (track.candidate)
+          track.hash = HashFetch(track.key);
+        std::memcpy(track.dst, track.key.src, track.key.size);
       }
     }
   });
@@ -3232,7 +3233,6 @@ void FlushVertexFillsLocked() {
   FlushPoolFillsLocked();
   g_stream_fill_count = 0;
   g_queued_streams.clear();
-  g_copy_fills.clear();
   ++g_fetch_copy_generation;
 }
 
@@ -3329,8 +3329,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
     return false;
   world_stage = 3;
   // Everything that records copies or barriers comes before the framebuffer.
-  SharedConstants sc;
-  std::memset(&sc, 0, sizeof(sc));
+  static constexpr SharedConstants defaults = DefaultConstants();
+  SharedConstants sc = defaults;
   // NutTool's world materials: the draw's record, whose emissive texture is in fetch constant 1.
   const bool world_ps = ps && ps->entry && IsWorldPixelShader(*ps->entry);
   MaterialDraw material;
@@ -3355,7 +3355,25 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
                                  !BlendsColor(dev.m_ControlPacket.BlendControl0);
   if (alpha_to_coverage)
     sc.alpha_test_func |= kAlphaTestToCoverage;
-  const ViewportState viewport = ComputeViewport(device, targets);
+  // Only adjacent ops of the same replay share tile state. Live surface
+  // headers can change independently of the recorded device.
+  struct LastViewport {
+    uint64_t replay = 0;
+    size_t sequence = 0;
+    u32 width, height, guest_width, guest_height, scale;
+    ViewportState viewport;
+  };
+  static LastViewport last;
+  const bool same = replay && replay->same_viewport && replay->replay == last.replay &&
+                    replay->sequence == last.sequence + 1 && targets.width == last.width &&
+                    targets.height == last.height && targets.guest_width == last.guest_width &&
+                    targets.guest_height == last.guest_height && targets.scale.code == last.scale;
+  if (!same) {
+    last = {replay ? replay->replay : 0, 0, targets.width, targets.height, targets.guest_width,
+            targets.guest_height, targets.scale.code, ComputeViewport(device, targets)};
+  }
+  last.sequence = replay ? replay->sequence : 0;
+  const ViewportState &viewport = last.viewport;
   sc.screen_space = viewport.screen_space ? 1 : 0;
   // PA_CL_CLIP_CNTL: UCP_ENA_0..5 in bits 0-5, CLIP_DISABLE (bit 16) turns
   // them off too; N&B's water reflection clips at the water this way.
@@ -3419,14 +3437,16 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   const u32 fetch_mask = (vs->entry ? vs->entry->vertexFetchMemoryMask : 0) | shape_fetch |
                          DescribeBoundFetches(device, call, *vs, *declaration, shader_strides, sc);
   UploadAllocation fetch_alloc = UploadVertexFetchData(device, call, fetch_mask, sc);
-  static constexpr u32 kAllRegisters[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+  // GetHostShader succeeded, so every present stage has a cache entry.
   static constexpr u32 kNoRegisters[8] = {};
-  const u32 *vs_used = vs->entry ? vs->entry->floatConstants : kAllRegisters;
-  const u32 *ps_used = !ps ? kNoRegisters : ps->entry ? ps->entry->floatConstants : kAllRegisters;
-  UploadAllocation vs_alloc = UploadFloatConstants(vs_constants, vs_used, g_bound.vs_constants);
+  const u32 *vs_used = vs->entry->floatConstants;
+  const u32 *ps_used = ps ? ps->entry->floatConstants : kNoRegisters;
+  UploadAllocation vs_alloc = UploadFloatConstants(vs_constants, vs_used, vs->float_groups,
+                                                   g_bound.vs_constants);
   if (vs_alloc && shaped)
     vs_alloc = ShapeConstants(g_bound.vs_constants, shapes);
-  UploadAllocation ps_alloc = UploadFloatConstants(ps_constants, ps_used, g_bound.ps_constants);
+  UploadAllocation ps_alloc = UploadFloatConstants(ps_constants, ps_used, ps ? ps->float_groups : 0,
+                                                   g_bound.ps_constants);
   if (ps_alloc && world_ps)
     ps_alloc = MaterialConstants(g_bound.ps_constants, has_material ? &material : nullptr);
   if (ps_alloc && ps && DepthOfFieldStrength() != 1.0f && IsDepthOfFieldDraw(vs->hash, ps_used))
@@ -3436,8 +3456,9 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   MemExportStream exports[kMaxMemExportStreams];
   u32 export_count = 0;
   u32 export_offsets[kMaxMemExportStreams] = {};
-  GatherMemExportStreams(vs->entry, vs_constants, exports, export_count);
-  if (ps)
+  if (vs->has_exports)
+    GatherMemExportStreams(vs->entry, vs_constants, exports, export_count);
+  if (ps && ps->has_exports)
     GatherMemExportStreams(ps->entry, ps_constants, exports, export_count);
   if (export_count &&!PrepareMemExportLocked(s, exports, export_count, sc, export_offsets)) {
     export_count = 0;
@@ -3446,7 +3467,13 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   plume::RenderBuffer *memexport = MemExportBufferLocked(s);
   if (memexport && IsVulkan())
     sc.memexport_address = memexport->getDeviceAddress();
-  UploadAllocation sc_alloc = Video::UploadsLocked().Upload(&sc, sizeof(sc), 256);
+  // Compare the completed bytes, including per-draw vertex offsets and any
+  // material, shadow, clip or export overrides. Never read upload memory.
+  if (!g_bound.shared_upload || std::memcmp(&sc, &g_bound.shared_bytes, sizeof(sc)) != 0) {
+    g_bound.shared_upload = Video::UploadsLocked().Upload(&sc, sizeof(sc), 256);
+    g_bound.shared_bytes = sc;
+  }
+  const UploadAllocation &sc_alloc = g_bound.shared_upload;
   // (Fetch data from the fetch cache has no upload memory, only the buffer.)
   if (!fetch_alloc.ref.ref || !vs_alloc || !ps_alloc || !sc_alloc || !memexport)
     return false;

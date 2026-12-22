@@ -51,7 +51,21 @@ constexpr u32 kFetchChunks = kFetchBytes / kChunkBytes;
 constexpr u32 kTailChunks = (kTailBytes + kChunkBytes - 1) / kChunkBytes;
 constexpr u32 kPlainChunks = kFetchChunks + kTailChunks;
 static_assert(kFetchBytes % kChunkBytes == 0 && kPlainChunks <= 64);
-constexpr uint64_t kAllChunks = kPlainChunks == 64 ? ~uint64_t(0) : (uint64_t(1) << kPlainChunks) - 1;
+// Include the fields consumed by DrawStateLocked, ClearStateLocked and
+// ResolveStateLocked. Between the device packets and the index buffer the
+// renderer reads only the vertex declaration, not the XDK's private state.
+constexpr uint64_t TailRange(u32 begin, u32 end) {
+  const u32 first = kFetchChunks + (begin - kTailBegin) / kChunkBytes;
+  const u32 last = kFetchChunks + (end - 1 - kTailBegin) / kChunkBytes;
+  return (~uint64_t(0) << first) & (~uint64_t(0) >> (63 - last));
+}
+constexpr uint64_t kAllChunks =
+    ((uint64_t(1) << kFetchChunks) - 1) | TailRange(kTailBegin, offsetof(d3d::Device, private_)) |
+    TailRange(d3d::kDeviceOffsetVertexDeclaration, d3d::kDeviceOffsetVertexDeclaration + 4) |
+    TailRange(d3d::kDeviceOffsetIndexBuffer, d3d::kDeviceSnapshotSize);
+constexpr uint64_t kViewportChunks =
+    TailRange(offsetof(d3d::Device, m_WindowPacket), offsetof(d3d::Device, m_TessellatorPacket)) |
+    TailRange(d3d::kDeviceOffsetPredication, d3d::kDeviceOffsetPredication + 4);
 
 // Chunk i's offset in the device, and its size (the tail's last is short).
 constexpr u32 ChunkOffset(u32 i) {
@@ -193,6 +207,11 @@ std::shared_ptr<HostCommandBuffer> NewBuffer() {
 std::unordered_map<u32, DeviceRecording> g_recording_devices;
 std::vector<PendingVertices> g_pending_vertices;
 
+// Recording is single-writer per device and buffer (NewOp already writes
+// outside the lock). Invalidate borrowed lookups when a recording is reset,
+// released, or has scratch vertices that the next op must flush.
+std::atomic<uint64_t> g_record_epoch{1};
+
 u32 RecordingBuffer(u32 device_va) {
   const auto *word = GuestPtr<const be_u32>(device_va + d3d::kDeviceOffsetCommandBuffer);
   return word ? u32(*word) : 0u;
@@ -229,7 +248,8 @@ bool ChunkDiffers(const u8 *a, const u8 *b) {
 // The chunks of 'device' that differ from 'shadow', which takes them.
 uint64_t ChangedChunks(const u8 *device, u8 *shadow) {
   uint64_t changed = 0;
-  for (u32 i = 0; i < kPlainChunks; ++i) {
+  for (uint64_t bits = kAllChunks; bits; bits &= bits - 1) {
+    const u32 i = std::countr_zero(bits);
     const u32 at = ChunkOffset(i), size = ChunkSize(i);
     const bool differs = size == kChunkBytes ? ChunkDiffers(device + at, shadow + at)
                                              : std::memcmp(device + at, shadow + at, size) != 0;
@@ -245,12 +265,21 @@ uint64_t ChangedChunks(const u8 *device, u8 *shadow) {
 size_t CopyState(HostCommandBuffer &buffer, const u8 *device, uint64_t plain_dirty,
                  uint64_t vs_dirty, uint64_t ps_dirty) {
   auto &arena = buffer.arena;
-  arena.resize((arena.size() + 15) & ~size_t(15));
-  const size_t offset = arena.size();
-  for (uint64_t chunks = plain_dirty; chunks; chunks &= chunks - 1) {
-    const u32 i = u32(std::countr_zero(chunks));
-    const u8 *from = device + ChunkOffset(i);
-    arena.insert(arena.end(), from, from + ChunkSize(i));
+  const size_t offset = (arena.size() + 15) & ~size_t(15);
+  const size_t end = offset + std::popcount(plain_dirty) * kChunkBytes +
+                     (std::popcount(vs_dirty) + std::popcount(ps_dirty)) * kConstantGroupBytes;
+  if (end > arena.capacity())
+    arena.reserve(std::max(end, arena.capacity() * 2));
+  arena.resize(offset);
+  // Consecutive chunks make one copy, except across the float register gap.
+  while (plain_dirty) {
+    const u32 i = std::countr_zero(plain_dirty);
+    u32 count = std::countr_one(plain_dirty >> i);
+    if (i < kFetchChunks)
+      count = std::min(count, kFetchChunks - i);
+    const u32 last = i + count - 1;
+    arena.insert(arena.end(), device + ChunkOffset(i), device + ChunkOffset(last) + ChunkSize(last));
+    plain_dirty &= last == 63 ? 0 : ~uint64_t(0) << (last + 1);
   }
   for (const auto [dirty, base] : {std::pair{vs_dirty, kVertexShaderF}, std::pair{ps_dirty, kPixelShaderF}}) {
     ForEachGroupRun(dirty, [&](u32 first, u32 count) {
@@ -293,19 +322,25 @@ Op *NewOp(u32 device_va, OpKind kind, HostCommandBuffer **out_buffer) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!command_buffer || !device)
     return nullptr;
-  HostCommandBuffer *found = nullptr;
-  DeviceRecording *found_set = nullptr;
-  {
+  struct Lookup {
+    uint64_t epoch;
+    u32 device, command_buffer;
+    HostCommandBuffer *buffer;
+    DeviceRecording *set;
+  };
+  thread_local Lookup last{};
+  if (last.device != device_va || last.command_buffer != command_buffer ||
+      last.epoch != g_record_epoch.load(std::memory_order_acquire)) {
     std::lock_guard lock(g_record_mutex);
     FlushDevicePending(device_va);
     auto &slot = g_buffers[command_buffer];
     if (!slot)
       slot = NewBuffer();
-    found = slot.get();
-    found_set = &g_recording_devices[device_va];
+    last = {g_record_epoch.load(std::memory_order_relaxed), device_va, command_buffer,
+            slot.get(), &g_recording_devices[device_va]};
   }
-  HostCommandBuffer &buffer = *found;
-  DeviceRecording &set = *found_set;
+  HostCommandBuffer &buffer = *last.buffer;
+  DeviceRecording &set = *last.set;
   const uint64_t vs_dirty = u64(device->m_Pending[0]);
   const uint64_t ps_dirty = u64(device->m_Pending[1]);
   set.vs |= vs_dirty;
@@ -360,12 +395,10 @@ void FlushDevicePending(u32 device_va) {
 void MergeInherited(u8 *state, const u8 *running, uint64_t set, u32 offset) {
   if (set == ~uint64_t(0))
     return;
-  for (u32 group = 0; group < 64; ++group) {
-    if (!(set & (uint64_t(1) << (63 - group)))) {
-      const u32 at = offset + group * kConstantGroupBytes;
-      std::memcpy(state + at, running + at, kConstantGroupBytes);
-    }
-  }
+  ForEachGroupRun(~set, [&](u32 first, u32 count) {
+    const u32 at = offset + first * kConstantGroupBytes;
+    std::memcpy(state + at, running + at, count * kConstantGroupBytes);
+  });
 }
 
 // The tile predication mask of a device or snapshot; ~0 when none is set.
@@ -394,7 +427,9 @@ void Replay(const u8 *running, const BufferSet &buffers, u32 command_buffer_va, 
   const uint64_t replay = ++replays;
   uint64_t vs_dirty = ~uint64_t(0), ps_dirty = ~uint64_t(0);
   u8 *state = g_replay_state[depth];
+  size_t sequence = 0;
   for (const Op &op : buffer.ops) {
+    ++sequence;
     ApplyState(state, buffer.arena.data() + op.state, op.plain_dirty, op.vs_dirty, op.ps_dirty);
     vs_dirty |= op.vs_dirty;
     ps_dirty |= op.ps_dirty;
@@ -406,7 +441,8 @@ void Replay(const u8 *running, const BufferSet &buffers, u32 command_buffer_va, 
       if (op.up_indices != kNone)
         call.up_indices = buffer.arena.data() + op.up_indices;
       // The draw reads its inherited constants from the running device.
-      const ReplayConstants constants{running, op.vs_set, op.ps_set, &vs_dirty, &ps_dirty, replay};
+      const ReplayConstants constants{running, op.vs_set, op.ps_set, &vs_dirty, &ps_dirty, replay,
+                                      sequence, !(op.plain_dirty & kViewportChunks)};
       const u32 previous = SetReplayPredicationLocked(predication);
       DrawStateLocked(state, call, &constants);
       SetReplayPredicationLocked(previous);
@@ -479,6 +515,7 @@ void BeginRecording(u32 device_va, u32 command_buffer_va) {
     set.vs = u64(device->m_Pending[0]);
     set.ps = u64(device->m_Pending[1]);
   }
+  g_record_epoch.fetch_add(1, std::memory_order_release);
 }
 
 void RecordDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_index_bytes) {
@@ -506,6 +543,7 @@ void RecordDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, 
   std::lock_guard lock(g_record_mutex);
   g_pending_vertices.push_back(
       {device_va, RecordingBuffer(device_va), op->up_vertices, scratch, bytes});
+  g_record_epoch.fetch_add(1, std::memory_order_release);
 }
 
 void RecordClear(u32 device_va, u32 flags, const ClearRect *rect, const float color[4],
@@ -585,6 +623,7 @@ void QueueRunCommandBuffer(u32 device_va, u32 command_buffer_va) {
 void ReleaseCommandBuffer(u32 command_buffer_va) {
   std::lock_guard lock(g_record_mutex);
   if (g_buffers.erase(command_buffer_va)) {
+    g_record_epoch.fetch_add(1, std::memory_order_release);
     for (size_t i = 0; i < g_pending_vertices.size();) {
       if (g_pending_vertices[i].command_buffer == command_buffer_va) {
         g_pending_vertices[i] = g_pending_vertices.back();

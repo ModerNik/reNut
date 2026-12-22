@@ -67,7 +67,6 @@ struct HostVertexElement {
 };
 
 struct HostVertexStream {
-  bool used = false;
   u32 host_stride = 0;
   std::vector<HostVertexElement> elements;
 };
@@ -75,6 +74,9 @@ struct HostVertexStream {
 // Host layout for a whole declaration. Elements whose usage has no host
 // input location are dropped (no N&B shader reads them).
 struct HostVertexLayout {
+  u32 used_streams = 0;
+  bool UsesStream(u32 stream) const { return (used_streams & (1u << stream)) != 0; }
+
   HostVertexStream streams[kMaxVertexStreams];
   std::vector<plume::RenderInputElement> input_elements;  // semantic names are static strings
 };

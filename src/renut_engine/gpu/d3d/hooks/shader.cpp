@@ -1,4 +1,5 @@
 #include <cstring>
+#include <rex/memory/mapped_ptr.h>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -12,6 +13,7 @@
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/pipeline.h"
+#include "renut_engine/gpu/render/register_masks.h"
 #include "renut_engine/gpu/render/shader_library.h"
 #include "renut_engine/gpu/backend/video.h"
 
@@ -170,6 +172,15 @@ plume::RenderShader *GetHostShader(ShaderRecord *shader) {
     return host;
   std::lock_guard lock(shader->host_mutex);
   if (!shader->host) {
+    const ShaderCacheEntry &entry = *shader->entry;
+    shader->float_groups = FloatGroups(entry.floatConstants);
+    for (u32 bits : entry.memExportConstants)
+      shader->has_exports |= bits != 0;
+    if (!shader->pixel()) {
+      const auto *inputs = ShaderVertexInputs(entry);
+      for (u32 i = 0; i < entry.vertexInputCount && i < kMaxBoundFetches; ++i)
+        shader->has_bound_fetches |= (inputs[i].flags & kVertexInputBoundFetch) != 0;
+    }
     shader->host = CreateCachedShader(Video::Device(), *shader->entry);
     if (!shader->host) {
       shader->entry = nullptr;  // don't retry every draw
@@ -395,3 +406,34 @@ REX_HOOK(D3DDevice_CreateVertexDeclaration, D3DDevice_CreateVertexDeclaration_ho
 REX_HOOK(D3DVertexShader_Bind, D3DVertexShader_Bind_hook);
 REX_HOOK(XGRegisterVertexShader, XGRegisterVertexShader_hook);
 REX_HOOK(XGRegisterPixelShader, XGRegisterPixelShader_hook);
+
+// Both FN setters copy raw big-endian vectors and OR the caller's mask
+// (r7, including partial groups) into the stage's pending word.
+namespace {
+bool SetFloatConstants(PPCContext &ctx, u8 *base, bool pixel) {
+  const u32 first = ctx.r4.u32, count = ctx.r6.u32;
+  if ((ctx.r3.u32 & 15) || first > 256 || count > 256 - first)
+    return false;
+  auto *device = rex::memory::GuestPtr<d3d::Device *>(base, ctx.r3.u32);
+  if (count) {
+    auto &c = device->m_Constants;
+    auto *dst = reinterpret_cast<u8 *>(pixel ? c.PixelShaderF : c.VertexShaderF) + first * 16;
+    std::memmove(dst, rex::memory::GuestPtr(base, ctx.r5.u32), count * 16);
+  }
+  auto &pending = device->m_Pending[pixel ? 1 : 0];
+  pending = u64(pending) | ctx.r7.u64;
+  return true;
+}
+} // namespace
+
+REX_EXTERN(__imp__D3DDevice_SetVertexShaderConstantFN);
+REX_HOOK_RAW(D3DDevice_SetVertexShaderConstantFN) {
+  if (!SetFloatConstants(ctx, base, false))
+    __imp__D3DDevice_SetVertexShaderConstantFN(ctx, base);
+}
+
+REX_EXTERN(__imp__D3DDevice_SetPixelShaderConstantFN);
+REX_HOOK_RAW(D3DDevice_SetPixelShaderConstantFN) {
+  if (!SetFloatConstants(ctx, base, true))
+    __imp__D3DDevice_SetPixelShaderConstantFN(ctx, base);
+}

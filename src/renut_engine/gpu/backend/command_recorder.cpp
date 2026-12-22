@@ -330,7 +330,10 @@ void Replay(plume::RenderCommandList *t, const uint8_t *at, const uint8_t *end) 
       const auto op = r.Value<VertexBuffersOp>();
       const auto *views = r.Array<plume::RenderVertexBufferView>(op.count);
       const auto *slots = r.Array<plume::RenderInputSlot>(op.slots ? op.count : 0);
-      t->setVertexBuffers(op.first, views, op.count, slots);
+      if (op.count == 1 && views && slots && slots->index == op.first)
+        BindSingleVertexBuffer(t, *views, *slots);
+      else
+        t->setVertexBuffers(op.first, views, op.count, slots);
       break;
     }
     case kSetViewports: {

@@ -45,6 +45,12 @@
             "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
         },
         {
+            "name": "win-amd64-zen4",
+            "displayName": "Windows AMD64 Release for Zen 4",
+            "inherits": "win-amd64-release",
+            "cacheVariables": { "RENUT_ZEN4": "ON" }
+        },
+        {
             "name": "linux-amd64-debug",
             "displayName": "Linux AMD64 Debug",
             "inherits": "linux-base",
@@ -82,6 +88,7 @@
         }
     ],
     "buildPresets": [
+        { "name": "win-amd64-zen4", "configurePreset": "win-amd64-zen4" },
         { "name": "win-amd64-debug", "configurePreset": "win-amd64-debug" },
         { "name": "win-amd64-release", "configurePreset": "win-amd64-release" },
         { "name": "win-amd64-relwithdebinfo", "configurePreset": "win-amd64-relwithdebinfo" },

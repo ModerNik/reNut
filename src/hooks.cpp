@@ -3,12 +3,32 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 #include <cstdint>
+#include <cstring>
+#include <rex/memory/mapped_ptr.h>
 #include <string>
 #include <string_view>
 #include <rexglue_guide/guide.h>
 #include "renut_engine/app/renut_settings.h"
 #include "renut_engine/online/online.h"
 
+
+// The title's memcpy returns its original destination in r3. Preserve the
+// guest implementation for overlapping ranges and address space boundaries.
+REX_EXTERN(__imp__sub_82C111C0);
+REX_HOOK_RAW(sub_82C111C0) {
+    const uint32_t dst = ctx.r3.u32, src = ctx.r4.u32, bytes = ctx.r5.u32;
+    if (!bytes || dst == src)
+        return;
+    const auto contiguous = [bytes](uint32_t va) {
+        const uint64_t end = uint64_t(va) + bytes;
+        return end <= (va < 0xE0000000u ? 0xE0000000ull : 0x100000000ull);
+    };
+    if (!contiguous(src) || !contiguous(dst) || (dst > src ? dst - src : src - dst) < bytes) {
+        __imp__sub_82C111C0(ctx, base);
+        return;
+    }
+    std::memcpy(rex::memory::GuestPtr(base, dst), rex::memory::GuestPtr(base, src), bytes);
+}
 
 static bool CheatsAllowed() {
     return !renut::online::InSession() || renut::online::SessionAllowsCheats();

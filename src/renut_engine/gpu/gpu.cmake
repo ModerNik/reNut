@@ -108,6 +108,9 @@ function(renut_host_shader TARGET STEM PROFILE)
                 list(APPEND format_args -fvk-invert-y)
             endif()
         endif()
+        if(STEM STREQUAL "stream_convert_cs" AND RENUT_EXTRA_FRAME)
+            list(APPEND format_args -DRENUT_EXTRA_FRAME=1)
+        endif()
         set(out "${RENUT_GPU_GEN_DIR}/host_shaders/${STEM}.${fmt}.h")
         add_custom_command(
             OUTPUT "${out}"

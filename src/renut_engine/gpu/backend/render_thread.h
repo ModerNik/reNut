@@ -32,7 +32,11 @@ bool WaitForFenceProgress(std::chrono::milliseconds timeout);
 
 // Queues a guest frame's Swap, then waits while more than kMaxFramesAhead frames
 // are pending. Returns the number of frames the render thread has finished.
+#ifdef RENUT_EXTRA_FRAME
+constexpr uint64_t kMaxFramesAhead = 2;
+#else
 constexpr uint64_t kMaxFramesAhead = 1;
+#endif
 uint64_t QueueFrame(std::function<void()> work);
 uint64_t FramesDone();
 
