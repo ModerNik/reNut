@@ -223,6 +223,13 @@ using namespace storage;
 bool StorageUploadFromMemory(uint32_t user, uint32_t server_path, uint32_t size, uint32_t buffer,
                              uint32_t overlapped, uint32_t* result) {
   const std::string path = ReadWide(server_path);
+#if defined(RENUT_BUILD) && !defined(RENUT_RELEASE_BUILD)
+  // The replay caller handles immediate failure without waiting for an overlapped upload.
+  if (path.rfind(kGameClipPrefix, 0) == 0) {
+    *result = kFunctionFailed;
+    return true;
+  }
+#endif
   const LiveSnapshot s = Player(user);
   if (!Ours(s, path)) return false;
   const uint8_t* data = At(buffer);
