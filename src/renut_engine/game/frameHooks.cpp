@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -19,11 +20,14 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include "renut_engine/app/renut_logging.h"
 #include "renut_engine/app/renut_settings.h"
 #include "renut_engine/game/arcade_api.h"
 #include "renut_engine/game/custom_npcs.h"
+#include "renut_engine/game/editor_stick.h"
+#include "renut_engine/game/guest_call.h"
 #include "renut_engine/game/part_api.h"
 #include "renut_engine/game/physics_timing.h"
 #include "renut_engine/game/stereo.h"
@@ -259,6 +263,32 @@ REX_HOOK_RAW(sub_8233FA80)
 		std::memcpy(&fixed, &angle, sizeof(fixed));
 		*slot = rex::byte_swap(fixed);
 	}
+}
+
+REX_EXTERN(__imp__sub_821B7120);
+
+// void vehicleEditorTick(editor, float dt, pad, camera), once a frame for each editor. Its left stick moves
+// the cursor or the held part (sub_8262CBE8) and is remembered for the next frame, so the whole tick
+// gets the stick without the spring back of a release (editor_stick.h).
+REX_HOOK_RAW(sub_821B7120)
+{
+	struct Stick { renut::game::EditorStickAxis x, y; };
+	static std::unordered_map<uint32_t, Stick> sticks;  // by editor
+	const uint32_t pad = ctx.r4.u32;
+	if (!pad) {
+		__imp__sub_821B7120(ctx, base);
+		return;
+	}
+	// pad + 16: the pad's record, its current entry's index then the 40-byte entries.
+	const uint32_t x_va = pad + 16 + renut::guest::Load32(base, pad + 16) * 40 + 20, y_va = x_va + 4;
+	const uint32_t x = renut::guest::Load32(base, x_va), y = renut::guest::Load32(base, y_va);
+	const double dt = ctx.f1.f64;
+	Stick& stick = sticks[ctx.r3.u32];
+	renut::guest::Store32(base, x_va, std::bit_cast<uint32_t>(stick.x.Filter(std::bit_cast<float>(x), dt)));
+	renut::guest::Store32(base, y_va, std::bit_cast<uint32_t>(stick.y.Filter(std::bit_cast<float>(y), dt)));
+	__imp__sub_821B7120(ctx, base);
+	renut::guest::Store32(base, x_va, x);
+	renut::guest::Store32(base, y_va, y);
 }
 
 // renut_vsync (gpu/backend/present.cpp), found once it is registered; its default (on) until then.
