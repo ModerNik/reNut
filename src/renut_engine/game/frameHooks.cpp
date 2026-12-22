@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -52,7 +53,8 @@ struct FrameSettings final : rex::SettingOwner {
 		"Experimental: size physics steps from game time instead of the smoothed frame rate. "
 		"Requires whole steps and substeps. Disable to restore the original scheduler.");
 	REX_SETTING(bool, renut_physics_log, false,
-		"Log physics calls, skipped advances and requested vs. submitted time once per second.");
+		"Log physics calls, skipped advances and requested vs. submitted time once per second. Also logs "
+		"characters that keep losing the ground, and what each slide started on.");
 	REX_SETTING(std::string, frame_cap, "60",
 		"Frame-rate cap (low-overhead limiter that cuts GPU load). "
 		"Off = uncapped, Display = match monitor refresh. With renut_vsync on, the "
@@ -223,6 +225,100 @@ REX_HOOK_RAW(sub_82353060)
 	ctx.f1.f64 = advance.delta;
 	ctx.f2.f64 = advance.step;
 	__imp__sub_82353060(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8222F088);
+
+namespace {
+
+// A character's ground controller (sub_8222F088's).
+constexpr uint32_t kGroundBody = 0;
+constexpr uint32_t kGroundFlags = 12;      // 2: falls by height, 4: has the ground cast
+constexpr uint32_t kGroundCastHit = 210;   // u8
+constexpr uint32_t kGroundNormal = 320;    // averaged over the frame's contacts
+constexpr uint32_t kGroundContacts = 396;
+// Its body.
+constexpr uint32_t kBodyState = 280;       // pointer to the state bits; byte 7 & 0x80: on the ground
+constexpr uint32_t kBodyHitNormal = 336;
+constexpr uint32_t kBodyHasGround = 354;   // u8
+constexpr uint32_t kBodySurface = 356;
+constexpr uint32_t kBodyMode = 1668;
+constexpr uint32_t kBodySlideTime = 1852;  // float seconds; it slides from 0.5
+
+// Switches of the on-ground bit in a second that jumping and walking don't reach.
+constexpr unsigned kGroundFlicker = 8;
+
+float LoadFloat(const uint8_t *base, uint32_t va)
+{
+	return std::bit_cast<float>(renut::guest::Load32(base, va));
+}
+
+struct GroundSample {
+	std::chrono::steady_clock::time_point start{};
+	unsigned frames = 0, no_contact = 0, no_ground = 0, flips = 0;
+	bool grounded = false, sliding = false;
+};
+
+// Before the update, the ground is still what the last sub_82227F18 (the slope check) read.
+void LogSlide(GroundSample &sample, const uint8_t *base, uint32_t ground, uint32_t body)
+{
+	using renut::guest::Load32;
+	const float time = LoadFloat(base, body + kBodySlideTime);
+	const bool sliding = time >= 0.5f;
+	if (sliding && !sample.sliding) {
+		const uint32_t state = Load32(base, body + kBodyState);
+		RNUT_INFO("[ground] slide: body={:08X} mode={} time={:.3f} contacts={} normal_y={:.3f} hit_normal_y={:.3f} "
+			"surface={:08X} state={:08X}{:08X}{:08X}{:08X}",
+			body, Load32(base, body + kBodyMode), time, Load32(base, ground + kGroundContacts),
+			LoadFloat(base, ground + kGroundNormal + 4), LoadFloat(base, body + kBodyHitNormal + 4),
+			Load32(base, body + kBodySurface), Load32(base, state), Load32(base, state + 4),
+			Load32(base, state + 8), Load32(base, state + 12));
+	}
+	sample.sliding = sliding;
+}
+
+void LogFlicker(GroundSample &sample, const uint8_t *base, uint32_t ground, uint32_t body,
+	std::chrono::steady_clock::time_point now)
+{
+	using renut::guest::Load32;
+	const bool grounded = base[Load32(base, body + kBodyState) + 7] & 0x80;
+	sample.flips += sample.frames && grounded != sample.grounded;
+	sample.grounded = grounded;
+	++sample.frames;
+	sample.no_contact += Load32(base, ground + kGroundContacts) == 0;
+	sample.no_ground += base[body + kBodyHasGround] == 0;
+	if (now - sample.start < std::chrono::seconds(1))
+		return;
+	if (sample.flips >= kGroundFlicker) {
+		RNUT_INFO("[ground] flicker: body={:08X} mode={} flags={:X} flips={} frames={} no_contact={} no_ground={} cast_hit={}",
+			body, Load32(base, body + kBodyMode), Load32(base, ground + kGroundFlags), sample.flips, sample.frames,
+			sample.no_contact, sample.no_ground, base[ground + kGroundCastHit]);
+	}
+	sample = {.start = now, .grounded = grounded, .sliding = sample.sliding};
+}
+
+}  // namespace
+
+// void characterGroundUpdate(ground controller*), once a frame for each character: turns the frame's contacts
+// into the ground it stands on.
+REX_HOOK_RAW(sub_8222F088)
+{
+	if (!g_frame.renut_physics_log.Get()) {
+		__imp__sub_8222F088(ctx, base);
+		return;
+	}
+	static std::mutex mutex;
+	static std::unordered_map<uint32_t, GroundSample> samples;
+	const uint32_t ground = ctx.r3.u32;
+	const uint32_t body = renut::guest::Load32(base, ground + kGroundBody);
+	const auto now = std::chrono::steady_clock::now();
+	{
+		std::lock_guard lock(mutex);
+		LogSlide(samples[body], base, ground, body);
+	}
+	__imp__sub_8222F088(ctx, base);
+	std::lock_guard lock(mutex);
+	LogFlicker(samples[body], base, ground, body, now);
 }
 
 static uint32_t renutLoadU32(const uint8_t* base, uint32_t va)
