@@ -554,6 +554,10 @@ The game has Havok report a lasting contact every second physics step, once per 
 there is one step per frame, so `contact_report_every_step` makes that every step; otherwise characters lose the
 ground every other frame. `renut_physics_log` logs `[ground] flicker` when a character keeps losing it.
 
+A character slides after 0.5 s in total on steep ground, and jumping off takes a few frames whatever their length.
+The `bodyGroundSlope` hook counts the first frames of each landing as console frames (`SteepTouch`), so jumping up a
+slope lasts as many hops as on the console.
+
 reNut also replaces the startup movie's player functions, the Guide's string check (`XStringVerify`), the Xam
 allocators and the widescreen layout functions. To check an address not listed here, search reNut's source for
 `sub_<address>` (or its `rex_` name in `config/renut_funcs.toml`) next to `REX_HOOK`.

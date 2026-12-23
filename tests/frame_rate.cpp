@@ -48,5 +48,35 @@ int main() {
     }
     Check(FrameCount(11, FrameShare(0.0333333)) == 11, "a frame just under 1/30 s lost a count");
     Check(FrameShare(1.0 / 120, 1.0 / 60) == 0.5, "a physics step's share");
+
+    // Jumping up a steep slope: 2 frames on the ground per hop use up the 0.5 s in as many hops as at 30 fps.
+    for (int hz : {30, 60, 144, 240, 1000}) {
+        const double dt = 1.0 / hz;
+        double slide = 0;
+        int hops = 0;
+        for (; slide < 0.5 - 1e-9; ++hops) {
+            SteepTouch touch;
+            slide += touch.Stand(dt);
+            slide += touch.Stand(dt);
+        }
+        Check(hops == 8, "jumping up a slope lasts longer than at 30 fps");
+
+        // Standing there still takes 0.5 s, and never counts time backwards.
+        SteepTouch touch;
+        double stood = 0;
+        for (int i = 0; i < hz; ++i) {
+            const double step = touch.Stand(dt);
+            Check(step >= 0, "standing on a slope counted backwards");
+            stood += step;
+        }
+        Check(std::abs(stood - 1) < 1e-9, "a second on a slope isn't a second");
+
+        // A frame without contact is the same touch, a jump starts a new one.
+        Check(!touch.Update(false, 1.0 / 60) && !touch.Update(true, dt), "a bump ended a touch");
+        bool left = false;
+        for (double air = 0; air < 0.1; air += dt)
+            left = touch.Update(false, dt);
+        Check(left, "a jump didn't end a touch");
+    }
     std::puts("Frame rate checks passed.");
 }

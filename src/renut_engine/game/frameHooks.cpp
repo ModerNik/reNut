@@ -54,7 +54,7 @@ struct FrameSettings final : rex::SettingOwner {
 		"Requires whole steps and substeps. Disable to restore the original scheduler.");
 	REX_SETTING(bool, renut_physics_log, false,
 		"Log physics calls, skipped advances and requested vs. submitted time once per second. Also logs "
-		"characters that keep losing the ground, and what each slide started on.");
+		"characters that keep losing the ground, what each slide started on, and each time on steep ground.");
 	REX_SETTING(std::string, frame_cap, "60",
 		"Frame-rate cap (low-overhead limiter that cuts GPU load). "
 		"Off = uncapped, Display = match monitor refresh. With renut_vsync on, the "
@@ -73,6 +73,10 @@ bool PlayerPositionEnabled() {
 }
 
 }  // namespace renut::debug
+
+bool renut::physics::LogEnabled() {
+	return g_frame.renut_physics_log.Get();
+}
 
 // Typed import of the original generated implementation at sub_823BBE58.
 REX_IMPORT(__imp__rex_setParamInterval, SetParamInterval, void(int));

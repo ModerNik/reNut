@@ -5,6 +5,9 @@
 
 namespace renut::physics {
 
+// renut_physics_log (frameHooks.cpp).
+bool LogEnabled();
+
 // Keep the exact float passed by sub_8224B3A8, including for the hook's equality check.
 inline constexpr float kStep = 0.016666668f;
 inline constexpr int kMaxSteps = 4;
