@@ -544,11 +544,19 @@ accepted but **never runs**; `rex.call` on one runs reNut's version.
 | Vehicles | `0x82201350`, `0x82200AA0`, `0x82618A18`, `0x8222E850`, `0x8223EBF0` (drivers and seats), `0x82633BA0`, `0x8254CEF0`, `0x8250FD28` (build limits), `0x8233FA80` (steering), `0x822562D0`, `0x821D1FC0` (throttle), `0x82353060` (the physics step) |
 | Stereo and sound | `0x82261608`, `0x8261FE38`, `0x8261FEA8`, `0x8261FB60`, `0x82B4D518`, `0x82620128`, `0x8261FA98`, `0x8264EE20` |
 | Menus | `0x82560958`, `0x82560C58`, `0x82560DF8`, `0x8258DA40`, `0x825A0F98`, `0x825613A8`, `0x82561960`, `0x82562CE8`, `0x8258C948`, `0x8258C7C0`, `0x8258B948`, `0x8258D038`, `0x825A0458`, `0x823B33E8`, `0x825D7F28`, `0x8259FDA8` (pause menu and settings pages), `0x823B7B50` (front end scene open) |
-| Other | `0x82283BB0` (main loop pass), `0x82227F18` (`bodyGroundSlope`), `0x8220F350` (thread slots), `0x823333F0`, `0x8225B118`, `0x82333240` (level pools), `0x82BC3F98`, `0x8238D650`, `0x8238D8C8` (LOD), `0x82513DB8` (a world's messages), `0x826A2DA8` (session contexts), `0x825160B0` (photo capture) |
+| Other | `0x82283BB0` (main loop pass), `0x82227F18` (`bodyGroundSlope`), `0x8222F088` (a character's ground from its contacts), `0x8220F350` (thread slots), `0x823333F0`, `0x8225B118`, `0x82333240` (level pools), `0x82BC3F98`, `0x8238D650`, `0x8238D8C8` (LOD), `0x82513DB8` (a world's messages), `0x826A2DA8` (session contexts), `0x825160B0` (photo capture) |
 
 The game's own per-frame constants (smoothing, damping, waits counted in frames) are scaled to the real
 frame time by the `frame_rate_*` and `physics_rate_*` entries in `config/renut_hooks.toml`, so the camera, AI
 drivers, drag and sounds act at any frame rate as they do at the console's 30 fps.
+
+The game has Havok report a lasting contact every second physics step, once per console frame. Above 60 fps
+there is one step per frame, so `contact_report_every_step` makes that every step; otherwise characters lose the
+ground every other frame. `renut_physics_log` logs `[ground] flicker` when a character keeps losing it.
+
+A character slides after 0.5 s in total on steep ground, and jumping off takes a few frames whatever their length.
+The `bodyGroundSlope` hook counts the first frames of each landing as console frames (`SteepTouch`), so jumping up a
+slope lasts as many hops as on the console.
 
 reNut also replaces the startup movie's player functions, the Guide's string check (`XStringVerify`), the Xam
 allocators and the widescreen layout functions. To check an address not listed here, search reNut's source for

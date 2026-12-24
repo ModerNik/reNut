@@ -575,3 +575,16 @@ address = 0x82269F40
 name = "frame_rate_step"
 registers = ["f0"]
 after_instruction = true
+
+# Resting contacts are reported every physics step, not every second one (body + 150)
+[[midasm_hook]]
+address = 0x822A04F0
+name = "contact_report_every_step"
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+address = 0x822A0F88
+name = "contact_report_every_step"
+registers = ["r11"]
+after_instruction = true

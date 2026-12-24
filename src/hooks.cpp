@@ -163,6 +163,13 @@ void physics_rate_gain_v(PPCVRegister& v, PPCRegister& r) {
         lane = gain;
 }
 
+// A body's contact callback delay: how many physics steps pass between two reports of a contact that lasts.
+// The game sets 1, one report per console frame of two steps. With one step per frame that is every other
+// frame, and characters lose the ground in between.
+void contact_report_every_step(PPCRegister& delay) {
+    delay.u64 = 0;
+}
+
 // The game takes at least 0.01 s as the frame time in a few places, too much above 100 fps.
 void frame_rate_no_floor(PPCRegister& clamped, PPCRegister& dt) {
     if (dt.f64 > 0)
