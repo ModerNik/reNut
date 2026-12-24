@@ -42,6 +42,7 @@ ctest --test-dir out/checks --output-on-failure
 ## Video memory
 
 The log has a `VRAM:` line once a minute: the dedicated memory the game uses and its budget, the shared
-(system) memory it spilled into, and how many textures it holds. Above 70% of the budget, textures unused for
-10 seconds are freed (60 seconds for ones the game rendered into). If the number keeps climbing in a long
-session while the texture count does not, something other than textures is leaking.
+(system) memory it spilled into, and how many textures it holds. Textures unused for 5 minutes are freed, and so are
+ones the game rendered into 60 seconds after their last use once it has rendered something else to the same memory.
+Above 70% of the budget, textures go after 10 seconds and every rendered one after 60. A rendered texture can take
+tens of MB, so the memory can climb while the texture count hardly moves.

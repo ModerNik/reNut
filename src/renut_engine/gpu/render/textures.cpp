@@ -108,6 +108,9 @@ std::vector<u32> g_unlocked;
 constexpr std::chrono::milliseconds kEvictCheckInterval{500};
 constexpr std::chrono::seconds kEvictIdle{10};
 constexpr std::chrono::seconds kEvictIdleGpu{60};
+// Textures read from guest memory go after this long at any time: they are read
+// again if they come back.
+constexpr std::chrono::minutes kForgetIdle{5};
 constexpr uint32_t kEvictPressureSlots = kTextureDescriptorCount * 3 / 4;
 // The budget is most of the card, which the desktop and other programs use too.
 constexpr double kEvictMemoryShare = 0.70;
@@ -793,18 +796,28 @@ void RefreshLinearLocked(HostTexture &t, const TextureFetch &fetch) {
   t.unlocked = false;
 }
 
-// With the bindless table filling up or video memory near its budget, the
-// host textures idle for a while go.
+// Whether a later resolve went into the same guest memory through another
+// header, so the guest no longer has what this one wrote. The game makes new
+// headers for its shadow maps and screen copies without destroying the old ones.
+bool ResolveReplaced(const HostTexture &t) {
+  auto it = g_resolve_targets.find(t.desc[1] >> 12);
+  return it == g_resolve_targets.end() || it->second != &t;
+}
+
+// Host textures idle for a while go: sooner, and with them the resolves only
+// the GPU has, when the bindless table or video memory fills up.
 void EvictIdleTexturesLocked(const GpuMemoryUsage &memory) {
-  if (Video::TextureSlotsInUseLocked() < kEvictPressureSlots &&
-      (!memory.valid || !memory.local_budget ||
-       double(memory.local_used) < double(memory.local_budget) * kEvictMemoryShare)) {
-    return;
-  }
+  const bool pressure =
+      Video::TextureSlotsInUseLocked() >= kEvictPressureSlots ||
+      (memory.valid && memory.local_budget &&
+       double(memory.local_used) >= double(memory.local_budget) * kEvictMemoryShare);
   std::vector<u32> idle;
   for (const auto &[va, t] : g_textures) {
-    const auto limit = t && t->gpu_written ? kEvictIdleGpu : kEvictIdle;
-    if (!t || g_frame_time - t->used_time >= limit)
+    if (!t)
+      continue;
+    const auto age = g_frame_time - t->used_time;
+    if (t->gpu_written ? age >= kEvictIdleGpu && (pressure || ResolveReplaced(*t))
+                       : age >= (pressure ? kEvictIdle : kForgetIdle))
       idle.push_back(va);
   }
   for (u32 va : idle)
