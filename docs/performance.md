@@ -38,3 +38,10 @@ cmake -S tests -B out/checks -G Ninja
 cmake --build out/checks
 ctest --test-dir out/checks --output-on-failure
 ```
+
+## Video memory
+
+The log has a `VRAM:` line once a minute: the dedicated memory the game uses and its budget, the shared
+(system) memory it spilled into, and how many textures it holds. Above 70% of the budget, textures unused for
+10 seconds are freed (60 seconds for ones the game rendered into). If the number keeps climbing in a long
+session while the texture count does not, something other than textures is leaking.

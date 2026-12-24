@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -68,8 +69,8 @@ struct HostTexture {
   bool uploaded = false;
   uint64_t content_hash = 0;
   uint64_t checked_frame = 0;
-  // The last frame it was bound or resolved into (EvictIdleTexturesLocked).
-  uint64_t used_frame = 0;
+  // g_frame_time when last bound or resolved into (EvictIdleTexturesLocked).
+  std::chrono::steady_clock::duration used_time{};
   // Linear (CPU-written) textures, see BindTextureLocked:
   bool unlocked = false;       // D3D::UnlockResource since the last check
   uint64_t unlock_frame = 0;   // frame of the last unlock
