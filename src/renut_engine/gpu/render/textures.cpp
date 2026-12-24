@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
+#include <rex/logging/log_category.h>
 #include <xxhash.h>
 
 #include "renut_engine/gpu/backend/backend.h"
@@ -68,6 +70,10 @@ std::unordered_map<u32, HostTexture *> g_resolve_targets;
 std::unordered_map<uint64_t, uint32_t> g_samplers;  // sampler key -> slot
 std::vector<std::unique_ptr<plume::RenderSampler>> g_sampler_objects;
 uint64_t g_frame = 1;
+// The time played when g_frame began. A frame adds kMaxFrameTime at most, so a
+// stall (a load, the PC asleep) does not make the textures in use look idle.
+std::chrono::steady_clock::duration g_frame_time{};
+constexpr std::chrono::seconds kMaxFrameTime{1};
 
 // BindTextureLocked's answers by texture, device and header fetch constants,
 // valid within a generation (ended by frames, retired textures and resolves).
@@ -96,12 +102,16 @@ std::mutex g_unlocked_mutex;
 std::vector<u32> g_unlocked;
 
 // When the bindless table or the video memory budget fills up, host textures
-// idle for kEvictIdleFrames (kEvictIdleGpuFrames for resolve destinations) go.
-constexpr uint64_t kEvictCheckFrames = 120;
-constexpr uint64_t kEvictIdleFrames = 600;
-constexpr uint64_t kEvictIdleGpuFrames = 3600;
+// idle for kEvictIdle (kEvictIdleGpu for resolve destinations) go. In time, not
+// frames: once video memory overflows, frames take so long that counting them
+// would never free any.
+constexpr std::chrono::milliseconds kEvictCheckInterval{500};
+constexpr std::chrono::seconds kEvictIdle{10};
+constexpr std::chrono::seconds kEvictIdleGpu{60};
 constexpr uint32_t kEvictPressureSlots = kTextureDescriptorCount * 3 / 4;
-constexpr double kEvictMemoryShare = 0.85;
+// The budget is most of the card, which the desktop and other programs use too.
+constexpr double kEvictMemoryShare = 0.70;
+constexpr std::chrono::seconds kMemoryLogInterval{60};
 
 // Linear textures: the full-check interval, how long after an unlock content
 // is watched, and how many changes in a row make a texture dynamic.
@@ -707,7 +717,7 @@ HostTexture *ResolveTarget(u32 texture_va, plume::RenderFormat format, RenderSca
   }
   slot->gpu_written = true;
   slot->uploaded = true;
-  slot->used_frame = g_frame;
+  slot->used_time = g_frame_time;
   g_resolve_targets[fetch.BasePage()] = slot.get();
   return slot.get();
 }
@@ -785,32 +795,49 @@ void RefreshLinearLocked(HostTexture &t, const TextureFetch &fetch) {
 
 // With the bindless table filling up or video memory near its budget, the
 // host textures idle for a while go.
-void EvictIdleTexturesLocked() {
-  if (Video::TextureSlotsInUseLocked() < kEvictPressureSlots) {
-    const GpuMemoryUsage memory = QueryGpuMemory(State().device.get());
-    if (!memory.valid || !memory.local_budget ||
-        double(memory.local_used) < double(memory.local_budget) * kEvictMemoryShare) {
-      return;
-    }
+void EvictIdleTexturesLocked(const GpuMemoryUsage &memory) {
+  if (Video::TextureSlotsInUseLocked() < kEvictPressureSlots &&
+      (!memory.valid || !memory.local_budget ||
+       double(memory.local_used) < double(memory.local_budget) * kEvictMemoryShare)) {
+    return;
   }
   std::vector<u32> idle;
   for (const auto &[va, t] : g_textures) {
-    const uint64_t limit = t && t->gpu_written ? kEvictIdleGpuFrames : kEvictIdleFrames;
-    if (!t || g_frame - t->used_frame >= limit)
+    const auto limit = t && t->gpu_written ? kEvictIdleGpu : kEvictIdle;
+    if (!t || g_frame_time - t->used_time >= limit)
       idle.push_back(va);
   }
   for (u32 va : idle)
     ReleaseHostTextureLocked(va);
 }
 
+// Once a minute, next to the frame rate summary (RexCrash's FrameStats).
+void LogMemoryLocked(const GpuMemoryUsage &memory) {
+  static auto next = g_frame_time;
+  if (!memory.valid || g_frame_time < next)
+    return;
+  next = g_frame_time + kMemoryLogInterval;
+  REXLOG_INFO("VRAM: {} of {} MB budget, {} MB shared, {} textures", memory.local_used >> 20,
+              memory.local_budget >> 20, memory.shared_used >> 20, g_textures.size());
+}
+
 } // namespace
 
 void AdvanceTextureFrameLocked() {
   ++g_frame;
+  const auto now = std::chrono::steady_clock::now();
+  static auto last = now;
+  g_frame_time += std::min<std::chrono::steady_clock::duration>(now - last, kMaxFrameTime);
+  last = now;
   ++g_bind_generation;
   ApplyUnlocksLocked();
-  if (g_frame % kEvictCheckFrames == 0)
-    EvictIdleTexturesLocked();
+  static auto next_check = g_frame_time;
+  if (g_frame_time < next_check)
+    return;
+  next_check = g_frame_time + kEvictCheckInterval;
+  const GpuMemoryUsage memory = QueryGpuMemory(State().device.get());
+  LogMemoryLocked(memory);
+  EvictIdleTexturesLocked(memory);
 }
 
 void ReleaseHostTexturesInMemoryLocked(u32 physical, u32 size) {
@@ -902,7 +929,7 @@ TextureBinding BindUncached(u32 texture_va, const TextureFetch &device_fetch,
     return binding;
   if (HostTexture *resolved = ResolvedAlias(texture_va, fetch, desc)) {
     bound = resolved;
-    resolved->used_frame = g_frame;
+    resolved->used_time = g_frame_time;
     TransitionTextureLocked(resolved, plume::RenderTextureLayout::SHADER_READ);
     binding.dimension = resolved->dimension;
     binding.slot = SlotForSwizzle(*resolved, fetch.Swizzle());
@@ -944,7 +971,7 @@ TextureBinding BindUncached(u32 texture_va, const TextureFetch &device_fetch,
   // next bind tries again (the bindless table may have room by then).
   if (!t.texture)
     return binding;
-  t.used_frame = g_frame;
+  t.used_time = g_frame_time;
 
   if (depth_source && !t.gpu_written) {
     CopyDepthWords(t, *depth_source);
@@ -997,7 +1024,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         std::memcmp(m.device, device_fetch.dword, sizeof(m.device)) == 0 &&
         std::memcmp(m.header, header_words, sizeof(m.header)) == 0) {
       if (m.texture) {
-        m.texture->used_frame = g_frame;
+        m.texture->used_time = g_frame_time;
         TransitionTextureLocked(m.texture, plume::RenderTextureLayout::SHADER_READ);
       }
       return m.binding;
